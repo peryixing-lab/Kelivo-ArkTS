@@ -20,6 +20,13 @@ export type BrandIconId =
   | 'exa'
   | 'mcp'
   | 'kelivo'
+  | 'sean'
+  | 'mumu'
+  | 'xinyun'
+  | 'fal'
+  | 'flux'
+  | 'kling'
+  | 'krea'
   | '';
 
 export function resolveBrandIconId(nameOrModelId: string, family?: string): BrandIconId {
@@ -84,6 +91,27 @@ export function resolveBrandIconId(nameOrModelId: string, family?: string): Bran
   }
   if (s.includes('opencode')) {
     return 'opencode';
+  }
+  if (s.includes('sean') || s.includes('入梦')) {
+    return 'sean';
+  }
+  if (s.includes('mumu')) {
+    return 'mumu';
+  }
+  if (s.includes('xinyun') || s.includes('芯云')) {
+    return 'xinyun';
+  }
+  if (s.includes('fal')) {
+    return 'fal';
+  }
+  if (s.includes('flux')) {
+    return 'flux';
+  }
+  if (s.includes('kling') || s.includes('可灵')) {
+    return 'kling';
+  }
+  if (s.includes('krea')) {
+    return 'krea';
   }
   if (
     s.includes('openai') ||

@@ -19,7 +19,8 @@ import {
   isLocalOrCustomHost,
   isOpenCodeGoEndpoint,
   messageText,
-  openCodeGoSessionId
+  openCodeGoSessionId,
+  resolveEffectiveApiKey
 } from './Models';
 import {
   applyChatCompletionsBuiltInSearch,
@@ -65,6 +66,8 @@ interface WirePart {
   type?: string;
   text?: string;
   thought?: boolean;
+  thinking?: string;
+  signature?: string;
   image_url?: WireImage;
   input_audio?: WireAudio;
   source?: ClaudeImage;
@@ -123,6 +126,7 @@ interface ReplyDelta {
   reasoning_content?: string;
   reasoning?: string;
   thinking?: string;
+  signature?: string;
   partial_json?: string;
   type?: string;
   tool_calls?: ReplyToolCallItem[];
@@ -139,20 +143,26 @@ interface ReplyUsage {
   input_tokens?: number;
   output_tokens?: number;
   cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
   promptTokenCount?: number;
   candidatesTokenCount?: number;
+  thoughtsTokenCount?: number;
   totalTokenCount?: number;
   cachedContentTokenCount?: number;
   prompt_tokens_details?: ReplyTokenDetails;
   input_tokens_details?: ReplyTokenDetails;
+  completion_tokens_details?: ReplyCompletionTokenDetails;
+  output_tokens_details?: ReplyCompletionTokenDetails;
 }
 interface ReplyTokenDetails { cached_tokens?: number }
+interface ReplyCompletionTokenDetails { reasoning_tokens?: number }
 interface ReplyContentBlock {
   type?: string;
   id?: string;
   name?: string;
   text?: string;
   thinking?: string;
+  signature?: string;
   input?: Record<string, Object>;
   content?: ReplyWebSearchResultItem[] | ReplyWebSearchToolError;
   citations?: ReplyClaudeCitation[];
@@ -217,6 +227,7 @@ export interface WireToolTurn {
   role: 'assistant' | 'tool';
   text?: string;
   reasoning?: string;
+  reasoningSignature?: string;
   toolCalls?: ToolCallDelta[];
   toolCallId?: string;
   toolName?: string;
@@ -225,10 +236,27 @@ export interface WireToolTurn {
 
 export interface RichFragment extends Fragment {
   toolCalls: ToolCallDelta[];
+  thinkingSignature?: string;
   usage?: TokenUsage;
   generatedImages: Attachment[];
   citations?: SearchHit[];
   done: boolean;
+}
+
+export function shouldKeepClaudeThinkingBlock(
+  provider: Provider,
+  thinkingText: string,
+  signature?: string
+): boolean {
+  if (!thinkingText || thinkingText.trim().length === 0) {
+    return false;
+  }
+  const host = extractUrlHost(provider.baseUrl);
+  const requiresSignature = host === 'api.anthropic.com' || provider.family === 'vertex';
+  if (!requiresSignature) {
+    return true;
+  }
+  return Boolean(signature && signature.trim().length > 0);
 }
 
 // Some providers mark the reasoning boundary explicitly. Others first reveal it
@@ -412,7 +440,7 @@ export function makeChatCall(provider: Provider, key: string, prompt: string, hi
     throw new Error('OpenCode Go 账号登录仅支持官方 OpenCode Go 接口地址');
   }
   const base = checkEndpoint(provider.baseUrl);
-  const headers = buildProviderHeaders(provider, key, conversationId);
+  const headers = buildProviderHeaders(provider, resolveEffectiveApiKey(provider, key), conversationId);
   if (!provider.model.trim()) throw new Error('请在模型设置中填写模型 ID。');
   if (provider.family === 'gemini' || provider.family === 'vertex') {
     const contents = history.map((msg: ChatMessage): GeminiContent => {
@@ -679,7 +707,7 @@ export function makeAdvancedChatCall(
   ];
   const headers = buildProviderHeaders(
     provider,
-    key,
+    resolveEffectiveApiKey(provider, key),
     opts.conversationId,
     combinedCustomHeaders.length > 0 ? combinedCustomHeaders : undefined,
     opts.promptCaching
@@ -1013,6 +1041,13 @@ export function makeAdvancedChatCall(
       const turn = toolTurns[i];
       if (turn.role === 'assistant') {
         const blocks: WirePart[] = [];
+        if (turn.reasoning && shouldKeepClaudeThinkingBlock(provider, turn.reasoning, turn.reasoningSignature)) {
+          const thinkBlock: WirePart = { type: 'thinking', thinking: turn.reasoning };
+          if (turn.reasoningSignature && turn.reasoningSignature.trim().length > 0) {
+            thinkBlock.signature = turn.reasoningSignature;
+          }
+          blocks.push(thinkBlock);
+        }
         if (turn.text) blocks.push({ type: 'text', text: turn.text });
         if (turn.toolCalls) {
           for (let j = 0; j < turn.toolCalls.length; j++) {
@@ -1201,12 +1236,17 @@ function usageFromWire(u?: ReplyUsage): TokenUsage | undefined {
   const completion = u.completion_tokens ?? u.output_tokens ?? u.candidatesTokenCount ?? 0;
   const cached = u.cache_read_input_tokens ?? u.cachedContentTokenCount ??
     u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens ?? 0;
+  const cacheWrite = u.cache_creation_input_tokens ?? 0;
+  const reasoning = u.completion_tokens_details?.reasoning_tokens ??
+    u.output_tokens_details?.reasoning_tokens ?? u.thoughtsTokenCount ?? 0;
   const total = u.total_tokens ?? u.totalTokenCount ?? (prompt + completion);
   if (prompt === 0 && completion === 0 && total === 0) return undefined;
   return {
     promptTokens: prompt,
     completionTokens: completion,
     cachedTokens: cached,
+    cacheWriteTokens: cacheWrite > 0 ? cacheWrite : undefined,
+    reasoningTokens: reasoning > 0 ? reasoning : undefined,
     totalTokens: total,
     durationMs: 0
   };
@@ -1393,7 +1433,13 @@ export function parseRichReply(data: string): RichFragment {
     });
   }
   if (event.type === 'content_block_start' && event.content_block) {
+    if (event.content_block.type === 'thinking' && event.content_block.signature) {
+      result.thinkingSignature = event.content_block.signature;
+    }
     collectClaudeBlockCitations(rawHits, event.content_block);
+  }
+  if (event.type === 'content_block_delta' && objDelta?.type === 'signature_delta' && objDelta.signature) {
+    result.thinkingSignature = objDelta.signature;
   }
   if (event.type === 'content_block_delta' && objDelta?.type === 'input_json_delta') {
     result.toolCalls.push({
@@ -1515,6 +1561,9 @@ export function parseRichReply(data: string): RichFragment {
       const block = event.content[i];
       if (block.type === 'thinking') {
         result.reasoning += block.thinking || '';
+        if (block.signature) {
+          result.thinkingSignature = (result.thinkingSignature || '') + block.signature;
+        }
       } else if (block.type === 'web_search_tool_result') {
         collectClaudeBlockCitations(rawHits, block);
       } else {
@@ -1629,7 +1678,7 @@ export function makeImageGenCall(provider: Provider, key: string, prompt: string
   conversationId?: string): ChatCall {
   if (planClientId(provider)) throw new Error('ChatGPT 订阅连接暂不支持图片生成');
   const base = checkEndpoint(provider.baseUrl);
-  const headers = buildProviderHeaders(provider, key, conversationId);
+  const headers = buildProviderHeaders(provider, resolveEffectiveApiKey(provider, key), conversationId);
   const model = (modelId || provider.model || 'dall-e-3').trim();
   if (provider.family === 'gemini' || provider.family === 'vertex') {
     const cleanModel = encodeURIComponent(model.replace(/^models\//, ''));

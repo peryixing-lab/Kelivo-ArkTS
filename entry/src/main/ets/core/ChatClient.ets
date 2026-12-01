@@ -18,7 +18,8 @@ import {
   extractUrlHost,
   findProviderModelSpec,
   isOpenCodeGoEndpoint,
-  normalizeProxyConfig
+  normalizeProxyConfig,
+  resolveEffectiveApiKey
 } from './Models';
 import {
   ChatCall,
@@ -32,6 +33,7 @@ import {
   parseImageGenResponse,
   parseRichReply
 } from './Protocol';
+export { resolveEffectiveApiKey } from './Models';
 
 interface ModelEntry { slug?: string; visibility?: string; display_name?: string; id?: string; name?: string; type?: string; supportedGenerationMethods?: string[] }
 interface ModelPage { data?: ModelEntry[]; models?: ModelEntry[]; nextPageToken?: string; has_more?: boolean; last_id?: string }
@@ -377,7 +379,7 @@ export async function fetchModels(provider: Provider, key: string, proxyPassword
   }
   const effectiveKey = goSession && !key.trim()
     ? await openCodeGoAccessToken(goSession, provider.proxy, proxyPassword)
-    : key;
+    : resolveEffectiveApiKey(provider, key);
   const base = go ? OPEN_CODE_GO_API + '/v1/models' : checkEndpoint(provider.baseUrl) + '/models';
   const names: string[] = [];
   let next = base;
@@ -516,12 +518,109 @@ export function providerBalanceUrl(baseUrl: string, customUrl?: string): string 
   return '';
 }
 
+function readBalanceJsonPath(root: Object, path: string): Object | string | number | boolean {
+  const segs = path.trim().split('.');
+  let cur: Object = root;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i].trim();
+    if (!seg) {
+      throw new Error('余额 JSON 路径无效: ' + path);
+    }
+    if (Array.isArray(cur)) {
+      const idx = /^\d+$/.test(seg) ? Number(seg) : -1;
+      const arr = cur as Array<Object>;
+      if (idx < 0 || idx >= arr.length || arr[idx] === undefined || arr[idx] === null) {
+        throw new Error('余额路径索引不存在: ' + path);
+      }
+      cur = arr[idx];
+    } else if (typeof cur === 'object' && cur !== null) {
+      const rec = cur as Record<string, Object>;
+      if (!Object.keys(rec).includes(seg) || rec[seg] === undefined || rec[seg] === null) {
+        throw new Error('余额字段不存在: ' + path);
+      }
+      cur = rec[seg];
+    } else {
+      throw new Error('余额路径无法继续读取: ' + path);
+    }
+  }
+  return cur;
+}
+
+function readBalanceNumber(root: Object, path: string): number {
+  const val = readBalanceJsonPath(root, path);
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) throw new Error('余额数值无效: ' + path);
+    return val;
+  }
+  if (typeof val === 'string') {
+    const parsed = Number(val.trim());
+    if (!Number.isFinite(parsed)) throw new Error('余额字符串无法解析为数字: ' + path);
+    return parsed;
+  }
+  throw new Error('余额字段不是数字: ' + path);
+}
+
+function formatBalanceNumber(val: Object | string | number | boolean): string {
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) {
+      throw new Error('余额计算结果超出范围');
+    }
+    if (Number.isInteger(val)) {
+      return String(val);
+    }
+    const fixed = val.toFixed(4).replace(/0+$/, '');
+    return fixed.endsWith('.') ? fixed + '0' : fixed;
+  }
+  return String(val);
+}
+
+export function parseProviderBalanceExpression(jsonRaw: string, exprRaw: string): string {
+  const expr = exprRaw.trim();
+  if (!expr) {
+    throw new Error('余额表达式不能为空');
+  }
+  const parsed = JSON.parse(jsonRaw) as Object;
+  if (parsed === null || parsed === undefined || typeof parsed !== 'object') {
+    throw new Error('余额响应不是有效的 JSON 对象');
+  }
+  const minusIdx = expr.indexOf(' - ');
+  if (minusIdx > 0) {
+    const leftExpr = expr.slice(0, minusIdx).trim();
+    const rightExpr = expr.slice(minusIdx + 3).trim();
+    if (leftExpr && rightExpr) {
+      const left = readBalanceNumber(parsed, leftExpr);
+      const right = readBalanceNumber(parsed, rightExpr);
+      return formatBalanceNumber(left - right);
+    }
+  }
+  try {
+    return formatBalanceNumber(readBalanceJsonPath(parsed, expr));
+  } catch (pathErr) {
+    const slashIdx = expr.lastIndexOf('/');
+    if (slashIdx <= 0) {
+      throw pathErr as Error;
+    }
+    const dividendPath = expr.slice(0, slashIdx).trim();
+    const divisorStr = expr.slice(slashIdx + 1).trim();
+    const divisor = divisorStr.length > 0 ? Number(divisorStr) : NaN;
+    if (!Number.isFinite(divisor) || divisor <= 0) {
+      throw new Error('余额除数必须是大于 0 的有限数字');
+    }
+    const val = readBalanceNumber(parsed, dividendPath) / divisor;
+    if (!Number.isFinite(val)) {
+      throw new Error('余额换算结果超出有效范围');
+    }
+    return formatBalanceNumber(val);
+  }
+}
+
 export async function fetchProviderBalance(provider: Provider, key: string, proxyPassword?: string): Promise<string> {
   const url = providerBalanceUrl(checkEndpoint(provider.baseUrl), provider.balanceUrl);
   if (!url) throw new Error('该服务商未配置余额查询地址');
+  const effectiveKey = resolveEffectiveApiKey(provider, key);
   const req = http.createHttp();
   try {
-    const headers = buildProviderHeaders(provider, key);
+    const headers = buildProviderHeaders(provider, effectiveKey);
     headers['Accept'] = 'application/json';
     const opts: http.HttpRequestOptions = {
       method: http.RequestMethod.GET,
@@ -535,6 +634,9 @@ export async function fetchProviderBalance(provider: Provider, key: string, prox
     const resp = await req.request(url, opts);
     const raw = resp.result as string;
     if (resp.responseCode < 200 || resp.responseCode >= 300) throw statusError(resp.responseCode, raw);
+    if (provider.balanceResultPath && provider.balanceResultPath.trim().length > 0) {
+      return parseProviderBalanceExpression(raw, provider.balanceResultPath);
+    }
     if (url.includes('deepseek')) {
       const d = JSON.parse(raw) as DeepSeekBalanceResp;
       if (d.balance_infos?.length) {
@@ -810,9 +912,10 @@ export async function completeOnce(
   const resolvedEffort: ReasoningEffort = !spec.reasoning
     ? 'off'
     : (typeof thinking === 'string' ? thinking : (thinking ? 'low' : 'off'));
+  const effectiveKey = resolveEffectiveApiKey(provider, key);
   const call = makeAdvancedChatCall(
     provider,
-    key,
+    effectiveKey,
     systemPrompt,
     [{ id: 'oneshot', role: 'user', text: userPrompt, model: '' }],
     {
@@ -866,7 +969,7 @@ export async function generateImages(
   conversationId?: string
 ): Promise<Attachment[]> {
   const goSession = openCodeGoSessionId(provider);
-  let effectiveKey = key;
+  let effectiveKey = resolveEffectiveApiKey(provider, key);
   if (goSession && !effectiveKey.trim()) {
     if (!isOpenCodeGoEndpoint(provider.baseUrl)) {
       throw new Error('OpenCode Go 账号登录仅支持官方 OpenCode Go 接口地址');

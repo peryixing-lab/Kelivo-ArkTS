@@ -3,11 +3,14 @@ import { util } from '@kit.ArkTS';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { Attachment, ContextLogEntry, Conversation, RequestLogEntry, UsageStatRow, Workspace, initialWorkspace } from './Models';
+import { Attachment, ContextLogEntry, Conversation, Provider, RequestLogEntry, UsageStatRow, Workspace, initialWorkspace } from './Models';
+import { UsageEventRow } from './UsageLedger';
+import { MediaBatchRecord } from './MediaCreationModels';
 import { readFlutterZip } from './FlutterBackup';
 import { decodeArchive, encodeArchive } from './ChatArchive';
-import { KelivoDatabase } from './Database';
+import { KelivoDatabase, ConversationSearchHit, ConversationSearchScope } from './Database';
 import { hydrateAttachmentData, pickMultipleAttachments, readFileHandleBytes } from './AttachmentStore';
+export { ConversationSearchHit, ConversationSearchScope };
 
 export function newId(): string { return util.generateRandomUUID(true); }
 
@@ -132,6 +135,48 @@ export class WorkspaceStore {
 
   async listUsageStats(): Promise<UsageStatRow[]> {
     return this.db ? this.db.listUsageStats() : [];
+  }
+
+  async recordUsageEvent(ev: UsageEventRow): Promise<void> {
+    if (this.db) await this.db.recordUsageEvent(ev);
+  }
+
+  async listUsageEvents(limit: number = 1000): Promise<UsageEventRow[]> {
+    return this.db ? this.db.listUsageEvents(limit) : [];
+  }
+
+  async backfillUsageEventsIfNeeded(
+    conversations: Conversation[],
+    providers: Provider[],
+    legacyRows: UsageStatRow[]
+  ): Promise<void> {
+    if (this.db) {
+      await this.db.backfillUsageEventsIfNeeded(conversations, providers, legacyRows);
+    }
+  }
+
+  async searchConversationsIndexed(
+    query: string,
+    scope: ConversationSearchScope = 'all',
+    limit: number = 60
+  ): Promise<ConversationSearchHit[]> {
+    return this.db ? this.db.searchConversationsIndexed(query, scope, limit) : [];
+  }
+
+  async saveMediaBatch(batch: MediaBatchRecord): Promise<void> {
+    if (this.db) await this.db.saveMediaBatch(batch);
+  }
+
+  async listMediaBatches(topicId?: string, limit: number = 120): Promise<MediaBatchRecord[]> {
+    return this.db ? this.db.listMediaBatches(topicId, limit) : [];
+  }
+
+  async deleteMediaBatch(id: string): Promise<void> {
+    if (this.db) await this.db.deleteMediaBatch(id);
+  }
+
+  async deleteMediaBatchesByTopic(topicId: string): Promise<void> {
+    if (this.db) await this.db.deleteMediaBatchesByTopic(topicId);
   }
 }
 

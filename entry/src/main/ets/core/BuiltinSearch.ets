@@ -26,18 +26,15 @@ export function isZhipuProvider(provider: Provider): boolean {
 }
 
 export function isGrokProvider(provider: Provider): boolean {
-  if (provider.oauth?.kind === 'grok') {
+  if (provider.oauth?.kind === 'grok' || provider.id === 'Grok' || provider.id === 'xai') {
     return true;
   }
-  const host = extractUrlHost(provider.baseUrl);
-  const id = provider.id.toLowerCase();
-  const name = provider.name.toLowerCase();
-  return host.includes('x.ai') ||
-    host.includes('grok') ||
-    id.includes('grok') ||
-    id.includes('xai') ||
-    name.includes('grok') ||
-    name.includes('xai');
+  const rawHost = extractUrlHost(provider.baseUrl);
+  const host = rawHost.endsWith('.') ? rawHost.slice(0, -1) : rawHost;
+  return host === 'x.ai' ||
+    host.endsWith('.x.ai') ||
+    host === 'grok.com' ||
+    host.endsWith('.grok.com');
 }
 
 export function isArkProvider(provider: Provider): boolean {

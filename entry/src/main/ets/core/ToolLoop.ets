@@ -66,6 +66,9 @@ export interface AgentLoopResult {
   generatedImages: Attachment[];
   citations: SearchHit[];
   usage?: TokenUsage;
+  finishUsage?: TokenUsage;
+  requestCount: number;
+  firstTokenMs: number;
 }
 
 export interface ToolCallGroup {
@@ -177,12 +180,19 @@ export async function runAgentToolLoop(params: AgentLoopParams): Promise<AgentLo
   let totalText = '';
   let totalReasoning = '';
   let lastUsage: TokenUsage | undefined = undefined;
+  let finishUsage: TokenUsage | undefined = undefined;
   let totalPrompt = 0;
   let totalCompletion = 0;
   let totalCached = 0;
+  let totalCacheWrite = 0;
+  let totalReasoningTokens = 0;
+  let requestCount = 0;
+  let firstTokenMs = 0;
+  const loopStartedAt = Date.now();
 
   for (let step = 0; step < params.maxSteps; step++) {
     if (params.isStopped()) break;
+    requestCount += 1;
     const callOpts: ChatCallOptions = {
       modelId: params.modelId,
       modelSpec: params.modelSpec,
@@ -205,11 +215,15 @@ export async function runAgentToolLoop(params: AgentLoopParams): Promise<AgentLo
 
     let stepText = '';
     let stepReasoning = '';
+    let stepThinkingSig = '';
     let pendingCalls: PendingToolCall[] = [];
     const stepUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, durationMs: 0 };
     let hasStepUsage = false;
 
     await params.runStream(call, (frag: RichFragment) => {
+      if (firstTokenMs === 0 && (frag.text.length > 0 || frag.reasoning.length > 0)) {
+        firstTokenMs = Math.max(1, Date.now() - loopStartedAt);
+      }
       if (frag.text) {
         stepText += frag.text;
         totalText += frag.text;
@@ -217,6 +231,9 @@ export async function runAgentToolLoop(params: AgentLoopParams): Promise<AgentLo
       if (frag.reasoning) {
         stepReasoning += frag.reasoning;
         totalReasoning += frag.reasoning;
+      }
+      if (frag.thinkingSignature) {
+        stepThinkingSig += frag.thinkingSignature;
       }
       if (frag.toolCalls.length > 0) {
         pendingCalls = accumulateToolDeltas(pendingCalls, frag.toolCalls);
@@ -231,6 +248,8 @@ export async function runAgentToolLoop(params: AgentLoopParams): Promise<AgentLo
         stepUsage.promptTokens = frag.usage.promptTokens;
         stepUsage.completionTokens = frag.usage.completionTokens;
         stepUsage.cachedTokens = frag.usage.cachedTokens;
+        stepUsage.cacheWriteTokens = frag.usage.cacheWriteTokens;
+        stepUsage.reasoningTokens = frag.usage.reasoningTokens;
         stepUsage.totalTokens = frag.usage.totalTokens;
         hasStepUsage = true;
       }
@@ -241,10 +260,23 @@ export async function runAgentToolLoop(params: AgentLoopParams): Promise<AgentLo
       totalPrompt += stepUsage.promptTokens;
       totalCompletion += stepUsage.completionTokens;
       totalCached += stepUsage.cachedTokens;
+      totalCacheWrite += stepUsage.cacheWriteTokens || 0;
+      totalReasoningTokens += stepUsage.reasoningTokens || 0;
+      finishUsage = {
+        promptTokens: stepUsage.promptTokens,
+        completionTokens: stepUsage.completionTokens,
+        cachedTokens: stepUsage.cachedTokens,
+        cacheWriteTokens: stepUsage.cacheWriteTokens,
+        reasoningTokens: stepUsage.reasoningTokens,
+        totalTokens: stepUsage.totalTokens,
+        durationMs: 0
+      };
       lastUsage = {
         promptTokens: totalPrompt,
         completionTokens: totalCompletion,
         cachedTokens: totalCached,
+        cacheWriteTokens: totalCacheWrite > 0 ? totalCacheWrite : undefined,
+        reasoningTokens: totalReasoningTokens > 0 ? totalReasoningTokens : undefined,
         totalTokens: totalPrompt + totalCompletion,
         durationMs: 0
       };
@@ -264,7 +296,13 @@ export async function runAgentToolLoop(params: AgentLoopParams): Promise<AgentLo
         done: true
       };
     });
-    toolTurns.push({ role: 'assistant', text: stepText, reasoning: stepReasoning || undefined, toolCalls: turnCalls });
+    toolTurns.push({
+      role: 'assistant',
+      text: stepText,
+      reasoning: stepReasoning || undefined,
+      reasoningSignature: stepThinkingSig || undefined,
+      toolCalls: turnCalls
+    });
 
     // Execute each tool call
     for (let i = 0; i < pendingCalls.length; i++) {
@@ -350,6 +388,9 @@ export async function runAgentToolLoop(params: AgentLoopParams): Promise<AgentLo
     toolCalls: allToolRecords,
     generatedImages: allGeneratedImages,
     citations: allCitations,
-    usage: lastUsage
+    usage: lastUsage,
+    finishUsage,
+    requestCount,
+    firstTokenMs
   };
 }

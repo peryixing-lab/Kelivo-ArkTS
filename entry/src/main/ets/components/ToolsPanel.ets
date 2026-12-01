@@ -10,10 +10,12 @@ export struct ToolsPanel {
   lastEndpoint: string = '';
   @Prop servers: McpServerConfig[] = [];
   @Prop builtinFetchEnabled: boolean = true;
+  @Prop imageGenToolEnabled: boolean = true;
   @Prop embeddedInNav: boolean = false;
   mcpManager: McpManager = new McpManager();
   onRemember: (endpoint: string) => void = () => {};
   onSaveServers: (servers: McpServerConfig[], builtinFetch: boolean) => void = () => {};
+  onToggleImageGenTool: (enabled: boolean) => void = () => {};
   onUseResult: (name: string, text: string) => void = () => {};
   onClose: () => void = () => {};
 
@@ -22,6 +24,7 @@ export struct ToolsPanel {
 
   @State list: McpServerConfig[] = [];
   @State fetchEnabled: boolean = true;
+  @State imageGenEnabled: boolean = true;
   @State selectedServerId: string = '';
   @State serverName: string = '';
   @State transport: 'streamable-http' | 'sse' = 'streamable-http';
@@ -42,6 +45,7 @@ export struct ToolsPanel {
 
   aboutToAppear(): void {
     this.fetchEnabled = this.builtinFetchEnabled;
+    this.imageGenEnabled = this.imageGenToolEnabled;
     this.list = this.servers.slice();
     if (this.list.length > 0) {
       this.selectServer(this.list[0]);
@@ -289,6 +293,33 @@ export struct ToolsPanel {
               .onChange((v: boolean) => {
                 this.fetchEnabled = v;
                 this.onSaveServers(this.list, this.fetchEnabled);
+              })
+              .systemMaterial(ImmersiveMaterialStyle.controlMaterial(this.immersiveLightEnabled))
+          }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.surface'))
+
+          Row({ space: 12 }) {
+            KelivoAvatarBadge({
+              brandId: 'openai',
+              avatarText: '',
+              fallbackLetter: 'I',
+              badgeSize: 36
+            })
+            Column({ space: 3 }) {
+              Row({ space: 8 }) {
+                Text('generate_image')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.ink'))
+                KelivoStatusPill({ enabledState: this.imageGenEnabled })
+              }
+              Text('允许对话中的工具模型按需直接调用默认生图模型出图')
+                .fontSize(11)
+                .fontColor($r('app.color.muted'))
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Toggle({ type: ToggleType.Switch, isOn: this.imageGenEnabled }).selectedColor($r('app.color.accent'))
+              .onChange((v: boolean) => {
+                this.imageGenEnabled = v;
+                this.onToggleImageGenTool(v);
               })
               .systemMaterial(ImmersiveMaterialStyle.controlMaterial(this.immersiveLightEnabled))
           }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.surface'))

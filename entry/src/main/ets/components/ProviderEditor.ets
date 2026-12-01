@@ -90,6 +90,8 @@ export struct ProviderEditor {
   @State modelChoices: string[] = [];
   @State savedModels: ModelSpec[] = [];
   @State sendConvCacheKey: boolean = false;
+  @State balanceUrlInput: string = '';
+  @State balanceResultPathInput: string = '';
   @State balanceResult: string = '';
   @State healthResult: string = '';
   @State activeTab: 'config' | 'models' = 'config';
@@ -143,6 +145,8 @@ export struct ProviderEditor {
       ? provider.models.map((m: ModelSpec): ModelSpec => cloneModelSpec(m))
       : (provider.model ? [defaultModelSpec(provider.model)] : []);
     this.sendConvCacheKey = provider.sendConversationCacheKey === true;
+    this.balanceUrlInput = provider.balanceUrl || '';
+    this.balanceResultPathInput = provider.balanceResultPath || '';
     this.balanceResult = provider.lastBalance || '';
     this.notice = '';
   }
@@ -272,6 +276,8 @@ export struct ProviderEditor {
     provider.models = models;
     provider.groupName = this.groupName.trim();
     provider.sendConversationCacheKey = this.sendConvCacheKey;
+    provider.balanceUrl = this.balanceUrlInput.trim() || undefined;
+    provider.balanceResultPath = this.balanceResultPathInput.trim() || undefined;
     provider.lastBalance = this.balanceResult;
     provider.enabled = this.provEnabled;
     return provider;
@@ -286,7 +292,7 @@ export struct ProviderEditor {
     }
   }
 
-  private toggleModelCap(idx: number, cap: 'vision' | 'tools' | 'reasoning' | 'imageGen'): void {
+  private toggleModelCap(idx: number, cap: 'vision' | 'tools' | 'reasoning' | 'imageGen' | 'video'): void {
     const next = this.savedModels.slice();
     const cur = next[idx];
     if (!cur) return;
@@ -311,6 +317,11 @@ export struct ProviderEditor {
       cloned.reasoning = !cloned.reasoning;
     } else if (cap === 'imageGen') {
       cloned.imageGen = !cloned.imageGen;
+      if (cloned.imageGen) {
+        cloned.mediaMode = 'image';
+      } else if (cloned.mediaMode === 'image') {
+        cloned.mediaMode = undefined;
+      }
       const baseOut: ModelOutputModality[] = cloned.outputModalities && cloned.outputModalities.length > 0
         ? cloned.outputModalities.slice()
         : (cur.imageGen ? ['text', 'image'] : ['text']);
@@ -323,9 +334,15 @@ export struct ProviderEditor {
         const filtered = baseOut.filter((m: ModelOutputModality): boolean => m !== 'image');
         cloned.outputModalities = filtered.length > 0 ? filtered : ['text'];
       }
+    } else if (cap === 'video') {
+      if (cloned.mediaMode === 'video') {
+        cloned.mediaMode = cloned.imageGen ? 'image' : undefined;
+      } else {
+        cloned.mediaMode = 'video';
+      }
     }
-    next[idx] = cloned;
     this.savedModels = next;
+    this.savedModels[idx] = cloned;
     this.modelsRev += 1;
   }
 
@@ -895,7 +912,7 @@ export struct ProviderEditor {
                 draftKey: this.keyInput,
                 proxy: this.original.proxy
               })
-            } else if (providerBalanceUrl(this.endpoint, this.original.balanceUrl)) {
+            } else if (providerBalanceUrl(this.endpoint, this.balanceUrlInput)) {
               Row({ space: 8 }) {
                 Text(this.balanceResult ? '最近余额  ' + this.balanceResult : '账户余额')
                   .layoutWeight(1).fontSize(14).fontColor($r('app.color.ink'))
@@ -993,6 +1010,19 @@ export struct ProviderEditor {
                 Button(this.clearSecret ? '撤销移除密钥' : '移除已存密钥').backgroundColor(Color.Transparent)
                   .fontColor($r('app.color.muted')).onClick(() => { this.clearSecret = !this.clearSecret; this.keyInput = ''; })
               }
+
+              this.caption('余额查询地址（可选）')
+              TextInput({ text: this.balanceUrlInput, placeholder: '留空使用内置服务商规则，如 https://.../api/user/self' })
+                .backgroundColor($r('app.color.surface'))
+                .onChange((v: string) => { this.balanceUrlInput = v; })
+
+              this.caption('余额取值（路径或换算表达式）')
+              TextInput({ text: this.balanceResultPathInput, placeholder: '如 data.quota / 500000 或 data.total - data.used' })
+                .backgroundColor($r('app.color.surface'))
+                .onChange((v: string) => { this.balanceResultPathInput = v; })
+              Text('支持 JSON 点路径、减法及除法换算（例如 data.quota / 500000）')
+                .fontSize(11)
+                .fontColor($r('app.color.muted'))
             }
 
             Row({ space: 8 }) {
@@ -1125,9 +1155,13 @@ export struct ProviderEditor {
                       .backgroundColor(ms.imageGen ? $r('app.color.tint') : $r('app.color.panel'))
                       .fontColor(ms.imageGen ? $r('app.color.accent') : $r('app.color.muted'))
                       .onClick(() => this.toggleModelCap(idx, 'imageGen'))
+                    Button('视频').height(24).fontSize(11)
+                      .backgroundColor(ms.mediaMode === 'video' ? $r('app.color.tint') : $r('app.color.panel'))
+                      .fontColor(ms.mediaMode === 'video' ? $r('app.color.accent') : $r('app.color.muted'))
+                      .onClick(() => this.toggleModelCap(idx, 'video'))
                   }
                 }.width('100%').padding(10).borderRadius(12).backgroundColor($r('app.color.surface'))
-              }, (ms: ModelSpec, idx: number) => this.modelsRev + '-' + ms.id + '-' + ms.displayName + '-' + idx + '-' + ms.vision + '-' + ms.tools + '-' + ms.reasoning + '-' + ms.imageGen)
+              }, (ms: ModelSpec, idx: number) => this.modelsRev + '-' + ms.id + '-' + ms.displayName + '-' + idx + '-' + ms.vision + '-' + ms.tools + '-' + ms.reasoning + '-' + ms.imageGen + '-' + (ms.mediaMode || ''))
             }
 
           }

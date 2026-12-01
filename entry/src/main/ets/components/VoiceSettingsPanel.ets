@@ -1,9 +1,10 @@
 import { ImmersiveMaterialStyle } from '../core/ImmersiveMaterialStyle';
 import { AsrConfig, AsrEngineKind, TtsConfig, TtsEngineKind } from '../core/Models';
+import { GEMINI_DEFAULT_TTS_MODEL, OPENAI_REALTIME_DEFAULT_MODEL } from '../core/Narration';
 import { forgetKey, newId, storeKey } from '../core/Storage';
 
 const TTS_ENGINES: string[] = [
-  'system', 'openai', 'gemini', 'azure', 'elevenlabs', 'minimax',
+  'system', 'openai_realtime', 'openai', 'gemini', 'azure', 'elevenlabs', 'minimax',
   'qwen', 'groq', 'xai', 'mimo', 'stepfun', 'fishaudio'
 ];
 
@@ -33,6 +34,7 @@ export struct VoiceSettingsPanel {
   @State ttsSpeed: number = 1.0;
   @State ttsLang: string = 'zh-CN';
   @State ttsRegion: string = 'eastasia';
+  @State ttsInstruction: string = '';
   @State ttsKeyInput: string = '';
   @State asrEngine: string = 'system';
   @State asrEndpoint: string = '';
@@ -50,16 +52,40 @@ export struct VoiceSettingsPanel {
     this.ttsSpeed = this.tts.speed || 1.0;
     this.ttsLang = this.tts.language || 'zh-CN';
     this.ttsRegion = this.tts.region || 'eastasia';
+    this.ttsInstruction = this.tts.instruction || '';
     this.asrEngine = this.asr.engine;
     this.asrEndpoint = this.asr.endpoint;
     this.asrModel = this.asr.model;
     this.asrLang = this.asr.language || 'zh-CN';
   }
 
+  private ttsEngineLabel(engine: string): string {
+    if (engine === 'system') return '系统离线 TTS';
+    if (engine === 'openai_realtime') return 'OpenAI Realtime';
+    if (engine === 'openai') return 'OpenAI 兼容';
+    return engine.toUpperCase();
+  }
+
   private ttsOptions(): SelectOption[] {
     return TTS_ENGINES.map((e: string): SelectOption => {
-      return { value: e === 'system' ? '系统离线 TTS' : e.toUpperCase() };
+      return { value: this.ttsEngineLabel(e) };
     });
+  }
+
+  private onSelectTtsEngine(nextEngine: string): void {
+    this.ttsEngine = nextEngine;
+    const knownDefaults = [
+      '', 'tts-1', 'gpt-4o-mini-tts', OPENAI_REALTIME_DEFAULT_MODEL,
+      'gemini-2.5-flash-preview-tts', 'gemini-3.1-flash-tts-preview', GEMINI_DEFAULT_TTS_MODEL
+    ];
+    if (knownDefaults.includes(this.ttsModel.trim())) {
+      if (nextEngine === 'gemini') this.ttsModel = GEMINI_DEFAULT_TTS_MODEL;
+      else if (nextEngine === 'openai_realtime') this.ttsModel = OPENAI_REALTIME_DEFAULT_MODEL;
+      else if (nextEngine === 'openai') this.ttsModel = 'tts-1';
+    }
+    if (!this.ttsVoice.trim() || this.ttsVoice === 'alloy' || this.ttsVoice === 'Kore') {
+      this.ttsVoice = nextEngine === 'gemini' ? 'Kore' : 'alloy';
+    }
   }
 
   private asrOptions(): SelectOption[] {
@@ -90,11 +116,14 @@ export struct VoiceSettingsPanel {
         engine: this.ttsEngine as TtsEngineKind,
         endpoint: this.ttsEndpoint.trim(),
         secretRef: ttsRef,
-        model: this.ttsModel.trim() || 'tts-1',
-        voice: this.ttsVoice.trim() || 'alloy',
+        model: this.ttsModel.trim() || (this.ttsEngine === 'gemini'
+          ? GEMINI_DEFAULT_TTS_MODEL
+          : (this.ttsEngine === 'openai_realtime' ? OPENAI_REALTIME_DEFAULT_MODEL : 'tts-1')),
+        voice: this.ttsVoice.trim() || (this.ttsEngine === 'gemini' ? 'Kore' : 'alloy'),
         speed: this.ttsSpeed,
         language: this.ttsLang,
-        region: this.ttsRegion.trim()
+        region: this.ttsRegion.trim(),
+        instruction: this.ttsInstruction.trim() || undefined
       };
       const nextAsr: AsrConfig = {
         engine: this.asrEngine as AsrEngineKind,
@@ -128,8 +157,8 @@ export struct VoiceSettingsPanel {
         Column({ space: 14 }) {
           Column({ space: 8 }) {
             Text('文本转语音 (TTS)').fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
-            Select(this.ttsOptions()).value(this.ttsEngine === 'system' ? '系统离线 TTS' : this.ttsEngine.toUpperCase())
-              .onSelect((i: number) => { this.ttsEngine = TTS_ENGINES[i]; })
+            Select(this.ttsOptions()).value(this.ttsEngineLabel(this.ttsEngine))
+              .onSelect((i: number) => { this.onSelectTtsEngine(TTS_ENGINES[i]); })
               .menuSystemMaterial(ImmersiveMaterialStyle.selectMenuMaterial(this.immersiveLightEnabled))
               .systemMaterial(ImmersiveMaterialStyle.controlMaterial(this.immersiveLightEnabled))
             Row({ space: 8 }) {
@@ -149,14 +178,31 @@ export struct VoiceSettingsPanel {
                 .onClick(() => { this.ttsLang = 'en-US'; })
             }.width('100%')
             if (this.ttsEngine !== 'system') {
-              TextInput({ text: this.ttsEndpoint, placeholder: '自定义接口地址（留空用官方默认）' })
+              TextInput({
+                text: this.ttsEndpoint,
+                placeholder: this.ttsEngine === 'openai_realtime'
+                  ? 'WebSocket 地址（留空用 wss://api.openai.com/v1/realtime）'
+                  : '自定义接口地址（留空用官方默认）'
+              })
                 .onChange((v: string) => { this.ttsEndpoint = v; })
               Row({ space: 8 }) {
-                TextInput({ text: this.ttsModel, placeholder: '模型（如 tts-1）' }).layoutWeight(1)
+                TextInput({
+                  text: this.ttsModel,
+                  placeholder: this.ttsEngine === 'gemini'
+                    ? GEMINI_DEFAULT_TTS_MODEL
+                    : (this.ttsEngine === 'openai_realtime' ? OPENAI_REALTIME_DEFAULT_MODEL : '模型（如 tts-1）')
+                }).layoutWeight(1)
                   .onChange((v: string) => { this.ttsModel = v; })
-                TextInput({ text: this.ttsVoice, placeholder: '音色（如 alloy）' }).layoutWeight(1)
+                TextInput({
+                  text: this.ttsVoice,
+                  placeholder: this.ttsEngine === 'gemini' ? '音色（如 Kore）' : '音色（如 alloy）'
+                }).layoutWeight(1)
                   .onChange((v: string) => { this.ttsVoice = v; })
               }.width('100%')
+              if (this.ttsEngine === 'openai_realtime') {
+                TextInput({ text: this.ttsInstruction, placeholder: '可选朗读风格指令（如：自然平稳，略慢）' })
+                  .onChange((v: string) => { this.ttsInstruction = v; })
+              }
               if (this.ttsEngine === 'azure') {
                 TextInput({ text: this.ttsRegion, placeholder: 'Azure Region（如 eastasia）' })
                   .onChange((v: string) => { this.ttsRegion = v; })

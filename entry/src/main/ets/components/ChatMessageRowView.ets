@@ -11,12 +11,12 @@ import {
   defaultChatItemDisplay,
   getAllAttachments
 } from '../core/Models';
+import { decodeReadableLinkUrl } from '../core/MarkdownParser';
 import { ToolCallGroup, groupToolCallRecords } from '../core/ToolLoop';
 import {
   chatToolGroupBadgeText,
   chatToolRecordStatusLabel,
   chatToolRowLabel,
-  formatChatCompactTokens,
   formatChatMessageTime
 } from '../core/ChatAuxService';
 import { resolveBrandIconId, splitAssistantParagraphs } from '../core/BrandIcons';
@@ -26,6 +26,7 @@ import { SystemMotion } from '../core/SystemMotion';
 import { KelivoAvatarBadge } from './KelivoChrome';
 import { MessageBody } from './MessageBody';
 import { RichPreviewKind } from './RichPreviewSheet';
+import { MessageTokenFooterView } from './TokenUsageViews';
 
 @Component
 export struct ChatToolApprovalBox {
@@ -62,6 +63,10 @@ export struct ChatReplyActivityCard {
   @Prop showToolCards: boolean = true;
   @Prop enableReasoningMarkdown: boolean = true;
   @Prop enableMathLatex: boolean = true;
+  @Prop chatMathFont: 'standard' | 'stixTwo' = 'standard';
+  @Prop useLegacyInlineCodeStyle: boolean = false;
+  @Prop useLegacyCodeBlockStyle: boolean = false;
+  @Prop useLegacyDetailsBlockStyle: boolean = false;
   @Prop codeFontSize: number = 13;
   @Prop tintHex: string = '#DCE1FF';
   @Prop isDark: boolean = false;
@@ -77,6 +82,8 @@ export struct ChatReplyActivityCard {
   onOpenUrl: (url: string) => void = () => {};
   onViewImage: (url: string, alt: string) => void = () => {};
   onAskDraft: (draftStr: string) => void = () => {};
+  onCopyText: (text: string) => void = () => {};
+  onQuoteText: (text: string) => void = () => {};
   onResolveToolApproval: (choice: 'allow_once' | 'allow_all' | 'deny') => void = () => {};
 
   private toggleReasoning(msgId: string): void {
@@ -153,6 +160,34 @@ export struct ChatReplyActivityCard {
               if (tc.resultText) {
                 Text(tc.resultText.slice(0, 2000)).fontSize(12).fontColor($r('app.color.ink')).copyOption(CopyOptions.LocalDevice)
               }
+              Row({ space: 6 }) {
+                Button('复制输出')
+                  .type(ButtonType.Normal)
+                  .height(22)
+                  .fontSize(10)
+                  .borderRadius(6)
+                  .padding({ left: 8, right: 8 })
+                  .fontColor($r('app.color.ink'))
+                  .backgroundColor($r('app.color.surface'))
+                  .onClick(() => {
+                    this.onCopyText(tc.resultText || tc.argsJson || '');
+                  })
+                Button('引用')
+                  .type(ButtonType.Normal)
+                  .height(22)
+                  .fontSize(10)
+                  .borderRadius(6)
+                  .padding({ left: 8, right: 8 })
+                  .fontColor($r('app.color.accent'))
+                  .backgroundColor($r('app.color.tint'))
+                  .onClick(() => {
+                    const snippet = (tc.resultText || tc.argsJson || '').trim().slice(0, 800);
+                    if (snippet) {
+                      this.onQuoteText(snippet);
+                    }
+                  })
+              }
+              .padding({ top: 2 })
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
@@ -200,6 +235,10 @@ export struct ChatReplyActivityCard {
                     codeFontSize: Math.max(11, this.codeFontSize - 1),
                     enableMarkdown: true,
                     enableMathLatex: this.enableMathLatex,
+                    chatMathFont: this.chatMathFont,
+                    useLegacyInlineCodeStyle: this.useLegacyInlineCodeStyle,
+                    useLegacyCodeBlockStyle: this.useLegacyCodeBlockStyle,
+                    useLegacyDetailsBlockStyle: this.useLegacyDetailsBlockStyle,
                     onPreviewRich: (kind: RichPreviewKind, title: string, code: string) => this.onPreviewRich(kind, title, code),
                     onOpenUrl: (url: string) => { this.onOpenUrl(url); },
                     onViewImage: (url: string, alt: string) => this.onViewImage(url, alt || '图片'),
@@ -249,7 +288,9 @@ export struct ChatMessageRowView {
   @Prop personaRegexRules: RegexRule[] = [];
   @Prop providerName: string = '';
   @Prop providerFamily: ApiFamily = 'openai';
+  @Prop providerPriceRate: number = 1.0;
   @Prop surfaceHex: string = '#FFFFFF';
+  @State private hoverRevealFooter: boolean = false;
   @Prop tintHex: string = '#DCE1FF';
   @Prop isDark: boolean = false;
   @Prop liveMessageId: string = '';
@@ -273,6 +314,7 @@ export struct ChatMessageRowView {
   onOpenUrl: (url: string) => void = () => {};
   onViewImage: (url: string, alt: string) => void = () => {};
   onAskDraft: (draftStr: string) => void = () => {};
+  onQuoteText: (text: string) => void = () => {};
   onResolveToolApproval: (choice: 'allow_once' | 'allow_all' | 'deny') => void = () => {};
 
   private bodyTextSize(): number {
@@ -454,6 +496,10 @@ export struct ChatMessageRowView {
           showToolCards: this.displayCfg.showToolCards,
           enableReasoningMarkdown: this.appearance.enableReasoningMarkdown !== false,
           enableMathLatex: this.appearance.enableMathLatex !== false,
+          chatMathFont: this.appearance.chatMathFont || 'standard',
+          useLegacyInlineCodeStyle: this.appearance.useLegacyInlineCodeStyle === true,
+          useLegacyCodeBlockStyle: this.appearance.useLegacyCodeBlockStyle === true,
+          useLegacyDetailsBlockStyle: this.appearance.useLegacyDetailsBlockStyle === true,
           codeFontSize: this.codeTextSize(),
           tintHex: this.tintHex,
           isDark: this.isDark,
@@ -467,6 +513,8 @@ export struct ChatMessageRowView {
           onOpenUrl: (url: string) => this.onOpenUrl(url),
           onViewImage: (url: string, alt: string) => this.onViewImage(url, alt),
           onAskDraft: (draftStr: string) => this.onAskDraft(draftStr),
+          onCopyText: (txt: string) => this.onCopyText(txt),
+          onQuoteText: (txt: string) => this.onQuoteText(txt),
           onResolveToolApproval: (choice: 'allow_once' | 'allow_all' | 'deny') => this.onResolveToolApproval(choice)
         })
 
@@ -478,6 +526,10 @@ export struct ChatMessageRowView {
               codeFontSize: this.codeTextSize(),
               enableMarkdown: this.appearance.enableAssistantMarkdown !== false,
               enableMathLatex: this.appearance.enableMathLatex !== false,
+              chatMathFont: this.appearance.chatMathFont || 'standard',
+              useLegacyInlineCodeStyle: this.appearance.useLegacyInlineCodeStyle === true,
+              useLegacyCodeBlockStyle: this.appearance.useLegacyCodeBlockStyle === true,
+              useLegacyDetailsBlockStyle: this.appearance.useLegacyDetailsBlockStyle === true,
               onPreviewRich: (kind: RichPreviewKind, title: string, code: string) => this.onPreviewRich(kind, title, code),
               onOpenUrl: (url: string) => { this.onOpenUrl(url); },
               onViewImage: (url: string, alt: string) => this.onViewImage(url, alt || '图片'),
@@ -497,6 +549,15 @@ export struct ChatMessageRowView {
           .backgroundBlurStyle(this.appearance.bubbleStyle === 'frosted' ? BlurStyle.COMPONENT_THICK : BlurStyle.NONE)
         }, (para: string, pi: number) => `${this.msg.id}-${this.versionLabelText()}-p-${pi}-${para.length}-${this.appearance.bubbleStyle}-${this.appearance.fitAssistantBubble}`)
 
+        MessageTokenFooterView({
+          msg: this.msg,
+          appearance: this.appearance,
+          priceRate: this.providerPriceRate,
+          showTokenStats: this.displayCfg.showTokenStats,
+          placementMode: 'inline',
+          revealedByHover: this.hoverRevealFooter
+        })
+
         if (this.msg.sources?.length) {
           Button('搜索来源 · ' + this.msg.sources.length)
             .type(ButtonType.Normal)
@@ -510,25 +571,39 @@ export struct ChatMessageRowView {
           if (this.expandedSources === this.msg.id) {
             Column({ space: 6 }) {
               ForEach(this.msg.sources, (hit: SearchHit, i: number) => {
-                Column({ space: 2 }) {
-                  Text(`[${i + 1}] ${hit.title || hit.url}`)
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(`[${i + 1}] ${hit.title || decodeReadableLinkUrl(hit.url)}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor($r('app.color.ink'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(decodeReadableLinkUrl(hit.url))
+                      .fontSize(11)
+                      .fontColor($r('app.color.accent'))
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                  .onClick(() => { this.onOpenUrl(hit.url); })
+
+                  Button('复制')
+                    .type(ButtonType.Normal)
+                    .height(24)
+                    .fontSize(10)
+                    .borderRadius(6)
+                    .padding({ left: 8, right: 8 })
                     .fontColor($r('app.color.ink'))
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  Text(hit.url)
-                    .fontSize(11)
-                    .fontColor($r('app.color.accent'))
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .backgroundColor($r('app.color.surface'))
+                    .onClick(() => { this.onCopyText(hit.url); })
                 }
                 .width('100%')
-                .alignItems(HorizontalAlign.Start)
+                .alignItems(VerticalAlign.Center)
                 .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                 .borderRadius(8)
                 .backgroundColor($r('app.color.panel'))
-                .onClick(() => { this.onOpenUrl(hit.url); })
               }, (hit: SearchHit, i: number) => `${this.msg.id}-src-${i}-${hit.url}`)
             }
             .width('100%')
@@ -632,11 +707,14 @@ export struct ChatMessageRowView {
             .onClick(() => { this.onSwitchVersion(this.msg.id, 1); })
           }
           Blank()
-          if (this.displayCfg.showTokenStats && formatChatCompactTokens(this.msg).length > 0) {
-            Text(formatChatCompactTokens(this.msg))
-              .fontSize(11)
-              .fontColor($r('app.color.muted'))
-          }
+          MessageTokenFooterView({
+            msg: this.msg,
+            appearance: this.appearance,
+            priceRate: this.providerPriceRate,
+            showTokenStats: this.displayCfg.showTokenStats,
+            placementMode: 'bottom',
+            revealedByHover: this.hoverRevealFooter
+          })
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -717,6 +795,10 @@ export struct ChatMessageRowView {
                 codeFontSize: this.codeTextSize(),
                 enableMarkdown: true,
                 enableMathLatex: this.appearance.enableMathLatex !== false,
+                chatMathFont: this.appearance.chatMathFont || 'standard',
+                useLegacyInlineCodeStyle: this.appearance.useLegacyInlineCodeStyle === true,
+                useLegacyCodeBlockStyle: this.appearance.useLegacyCodeBlockStyle === true,
+                useLegacyDetailsBlockStyle: this.appearance.useLegacyDetailsBlockStyle === true,
                 onPreviewRich: (kind: RichPreviewKind, title: string, code: string) => this.onPreviewRich(kind, title, code),
                 onOpenUrl: (url: string) => { this.onOpenUrl(url); },
                 onViewImage: (url: string, alt: string) => this.onViewImage(url, alt || '图片'),
@@ -766,6 +848,10 @@ export struct ChatMessageRowView {
           .padding({ top: 2, right: 2 })
         }
       }
-    }.alignItems(this.msg.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start).width('100%')
+    }.alignItems(this.msg.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+    .width('100%')
+    .onHover((isHover: boolean) => {
+      this.hoverRevealFooter = isHover;
+    })
   }
 }

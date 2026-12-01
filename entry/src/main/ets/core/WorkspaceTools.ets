@@ -12,7 +12,31 @@ import { Attachment, EnvVar, LocalWorkspace } from './Models';
 import { readKey } from './Storage';
 import { ToolExecutionOutput } from './ToolLoop';
 import { RegisteredTool } from './ToolRegistry';
-import { buildUnifiedDiff, matchSimpleGlob, redactEnvSecrets, resolveSafeWorkspacePath } from './WorkspaceDiff';
+import {
+  WorkspaceDiffLine,
+  WorkspacePreviewKind,
+  WorkspaceTextSnapshot,
+  WorkspaceTextValidation,
+  MAX_WORKSPACE_EDIT_BYTES,
+  MAX_WORKSPACE_EDIT_LINES,
+  buildUnifiedDiff,
+  encodeEditableTextSnapshot,
+  matchSimpleGlob,
+  previewKindForWorkspacePath,
+  redactEnvSecrets,
+  resolveSafeWorkspacePath,
+  validateEditableTextBytes
+} from './WorkspaceDiff';
+export {
+  WorkspacePreviewKind,
+  WorkspaceTextSnapshot,
+  WorkspaceTextValidation,
+  MAX_WORKSPACE_EDIT_BYTES,
+  MAX_WORKSPACE_EDIT_LINES,
+  encodeEditableTextSnapshot,
+  previewKindForWorkspacePath,
+  validateEditableTextBytes
+};
 
 export interface WorkspaceFileItem {
   name: string;
@@ -102,6 +126,50 @@ export async function writeWorkspaceText(rootPath: string, relPath: string, cont
   }
   const bytes = util.TextEncoder.create().encodeInto(content);
   await writeBinaryFile(abs, bytes);
+}
+
+/** Open a workspace text file for safe preview editing (max 128 KiB, 2000 lines, no NUL bytes). */
+export async function openWorkspaceTextSnapshot(rootPath: string, relPath: string): Promise<WorkspaceTextSnapshot> {
+  const abs = resolveSafeWorkspacePath(rootPath, relPath);
+  const bytes = await readBinaryFile(abs);
+  const check = validateEditableTextBytes(bytes);
+  if (!check.ok) {
+    throw new Error(check.reason || '该文件不支持预览编辑');
+  }
+  return {
+    relPath,
+    content: check.text,
+    lineEnding: check.lineEnding,
+    hasBom: check.hasBom,
+    byteSize: bytes.length,
+    lineCount: check.lineCount
+  };
+}
+
+/** Persist edited preview text back to workspace preserving original line endings and UTF-8 BOM. */
+export async function saveWorkspaceTextSnapshot(
+  rootPath: string,
+  snapshot: WorkspaceTextSnapshot,
+  nextContent: string
+): Promise<WorkspaceTextSnapshot> {
+  const abs = resolveSafeWorkspacePath(rootPath, snapshot.relPath);
+  const bytes = encodeEditableTextSnapshot(nextContent, snapshot.lineEnding, snapshot.hasBom);
+  if (bytes.length > MAX_WORKSPACE_EDIT_BYTES) {
+    throw new Error(`保存内容超过 ${Math.floor(MAX_WORKSPACE_EDIT_BYTES / 1024)} KiB 限制`);
+  }
+  const slashIdx = abs.lastIndexOf('/');
+  if (slashIdx > 0) {
+    await ensureDir(abs.slice(0, slashIdx));
+  }
+  await writeBinaryFile(abs, bytes);
+  return {
+    relPath: snapshot.relPath,
+    content: nextContent.replace(/\r\n/g, '\n'),
+    lineEnding: snapshot.lineEnding,
+    hasBom: snapshot.hasBom,
+    byteSize: bytes.length,
+    lineCount: nextContent.length === 0 ? 1 : nextContent.replace(/\r\n/g, '\n').split('\n').length
+  };
 }
 
 export async function deleteWorkspaceItem(rootPath: string, relPath: string): Promise<void> {

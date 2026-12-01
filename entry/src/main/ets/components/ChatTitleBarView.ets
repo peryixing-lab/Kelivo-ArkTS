@@ -1,6 +1,7 @@
 import { ImmersiveMaterialStyle } from '../core/ImmersiveMaterialStyle';
 import { hexWithAlpha } from '../core/ImmersiveUtils';
 import { BUILTIN_PALETTES, PaletteTokens } from '../core/ThemeManager';
+import { toggleWindowPin } from '../core/WindowController';
 
 @Component
 export struct ChatTitleBarView {
@@ -19,11 +20,13 @@ export struct ChatTitleBarView {
   @Prop chatBgHex: string = '#FFFFFF';
   @Prop palette: PaletteTokens = BUILTIN_PALETTES[0].light;
   @Prop scrollUnderTitle: boolean = true;
+  @Prop showWindowPinButton: boolean = false;
 
   @StorageProp('immersiveLightEnabled') immersiveLight: boolean = true;
   @StorageProp('effectiveDarkMode') isDark: boolean = false;
   @StorageProp('windowTopInsetVp') winTopInset: number = 0;
   @StorageProp('windowTitleRightAvoidVp') winTitleRightAvoid: number = 0;
+  @StorageProp('windowPinnedTopMost') windowPinned: boolean = false;
 
   onOpenDrawer: () => void = () => {};
   onOpenModelQuickSheet: () => void = () => {};
@@ -118,6 +121,23 @@ export struct ChatTitleBarView {
         .systemMaterial(ImmersiveMaterialStyle.titlePillMaterial(this.palette, this.isDark, this.immersiveLight))
 
         Blank()
+
+        if (this.showWindowPinButton) {
+          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+            SymbolGlyph($r('sys.symbol.pin'))
+              .fontSize(17)
+              .fontColor([this.windowPinned ? $r('app.color.accent') : $r('sys.color.icon_primary')])
+          }
+          .width(38)
+          .height(38)
+          .padding(0)
+          .accessibilityText(this.windowPinned ? '取消窗口置顶' : '置顶窗口')
+          .backgroundColor(ImmersiveMaterialStyle.titleButtonBackground(this.palette, this.immersiveLight, this.windowPinned))
+          .onClick(() => {
+            toggleWindowPin().catch(() => {});
+          })
+          .systemMaterial(ImmersiveMaterialStyle.titleButtonMaterial(this.palette, this.isDark, this.immersiveLight, this.windowPinned))
+        }
 
         if (this.wideSide) {
           Button(this.sidePanelMode ? '收起' : '分栏', { buttonStyle: ButtonStyleMode.TEXTUAL })

@@ -7,6 +7,7 @@ import {
   MdBlock,
   MdInline,
   MdListItem,
+  decodeReadableLinkUrl,
   findStableMarkdownPrefixEnd,
   highlightCode,
   parseMarkdownBlocks,
@@ -63,18 +64,97 @@ function listMarkerText(item: MdListItem): string {
 }
 
 @Component
+struct MdDetailsBlockView {
+  @Prop summary: string = '详情';
+  @Prop bodyText: string = '';
+  @Prop defaultOpen: boolean = false;
+  @Prop bodyFontSize: number = 16;
+  @Prop codeFontSize: number = 13;
+  @Prop enableMarkdown: boolean = true;
+  @Prop enableMathLatex: boolean = true;
+  @Prop chatMathFont: 'standard' | 'stixTwo' = 'standard';
+  @Prop useLegacyInlineCodeStyle: boolean = false;
+  @Prop useLegacyCodeBlockStyle: boolean = false;
+  @Prop useLegacyDetailsBlockStyle: boolean = false;
+  onPreviewRich: (kind: RichPreviewKind, title: string, code: string) => void = () => {};
+  onOpenUrl: (url: string) => void = () => {};
+  onViewImage: (url: string, alt: string) => void = () => {};
+  onAskDraft: (draft: string) => void = () => {};
+  @State expanded: boolean = false;
+
+  aboutToAppear(): void {
+    this.expanded = this.defaultOpen;
+  }
+
+  build() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+          .fontSize(13)
+          .fontColor([$r('app.color.accent')])
+        Text(this.summary || '详情')
+          .fontSize(Math.max(13, this.bodyFontSize - 1))
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ink'))
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .padding(this.useLegacyDetailsBlockStyle ? { top: 4, bottom: 4 } : { left: 10, right: 10, top: 8, bottom: 8 })
+      .onClick(() => {
+        this.expanded = !this.expanded;
+      })
+
+      if (this.expanded && this.bodyText.length > 0) {
+        Column() {
+          MessageBody({
+            source: this.bodyText,
+            bodyFontSize: Math.max(13, this.bodyFontSize - 1),
+            codeFontSize: this.codeFontSize,
+            enableMarkdown: this.enableMarkdown,
+            enableMathLatex: this.enableMathLatex,
+            chatMathFont: this.chatMathFont,
+            useLegacyInlineCodeStyle: this.useLegacyInlineCodeStyle,
+            useLegacyCodeBlockStyle: this.useLegacyCodeBlockStyle,
+            useLegacyDetailsBlockStyle: this.useLegacyDetailsBlockStyle,
+            onPreviewRich: (k: RichPreviewKind, t: string, c: string) => this.onPreviewRich(k, t, c),
+            onOpenUrl: (u: string) => this.onOpenUrl(u),
+            onViewImage: (u: string, a: string) => this.onViewImage(u, a),
+            onAskDraft: (d: string) => this.onAskDraft(d)
+          })
+        }
+        .width('100%')
+        .padding(this.useLegacyDetailsBlockStyle ? { left: 12, top: 4, bottom: 4 } : { left: 10, right: 10, bottom: 10 })
+        .alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .borderRadius(this.useLegacyDetailsBlockStyle ? 4 : 10)
+    .backgroundColor(this.useLegacyDetailsBlockStyle ? Color.Transparent : $r('app.color.panel'))
+    .border(this.useLegacyDetailsBlockStyle
+      ? { width: { left: 2 }, color: $r('app.color.line') }
+      : { width: 1, color: $r('app.color.line') })
+  }
+}
+
+@Component
 export struct MessageBody {
   @Prop @Watch('onSourceChange') source: string = '';
   @Prop bodyFontSize: number = 16;
   @Prop codeFontSize: number = 13;
   @Prop @Watch('onSourceChange') enableMarkdown: boolean = true;
   @Prop enableMathLatex: boolean = true;
+  @Prop chatMathFont: 'standard' | 'stixTwo' = 'standard';
+  @Prop useLegacyInlineCodeStyle: boolean = false;
+  @Prop useLegacyCodeBlockStyle: boolean = false;
+  @Prop useLegacyDetailsBlockStyle: boolean = false;
   @Prop @Watch('onStreamingChange') streaming: boolean = false;
   onPreviewRich: (kind: RichPreviewKind, title: string, code: string) => void = () => {};
   onOpenUrl: (url: string) => void = () => {};
   onViewImage: (url: string, alt: string) => void = () => {};
   onAskDraft: (draft: string) => void = () => {};
   @StorageProp('immersiveLightEnabled') immersiveLightEnabled: boolean = true;
+  @State private previewLinkUrl: string = '';
 
   @State private stableBlocks: MdBlock[] = [];
   @State private tailKind: string = '';
@@ -317,13 +397,21 @@ export struct MessageBody {
     return undefined;
   }
 
-  private copyCode(code: string): void {
+  private copyCode(code: string, toastText: string = '代码已复制'): void {
     pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, code))
       .then(() => {
         this.getUIContext().getPromptAction().showToast(
-          ImmersiveMaterialStyle.toastOptions('代码已复制', this.immersiveLightEnabled)
+          ImmersiveMaterialStyle.toastOptions(toastText, this.immersiveLightEnabled)
         );
       }).catch(() => {});
+  }
+
+  private mathFontFamily(): string {
+    return this.chatMathFont === 'stixTwo' ? 'STIX Two Math, Cambria Math, serif' : 'monospace';
+  }
+
+  private inlineCodeFontSize(baseSize: number): number {
+    return this.useLegacyInlineCodeStyle ? Math.max(11, baseSize - 1) : Math.max(12, baseSize - 2);
   }
 
   @Builder
@@ -334,17 +422,20 @@ export struct MessageBody {
           Span(run.text)
             .fontColor($r('app.color.accent'))
             .decoration({ type: TextDecorationType.Underline, color: $r('app.color.accent') })
-            .onClick(() => this.onOpenUrl(run.url))
+            .onClick(() => {
+              this.previewLinkUrl = run.url;
+            })
         } else if (run.kind === 'code') {
-          Span(' ' + run.text + ' ')
+          Span(this.useLegacyInlineCodeStyle ? run.text : (' ' + run.text + ' '))
             .fontFamily('monospace')
-            .fontSize(Math.max(12, fontSizeVal - 2))
-            .fontColor($r('app.color.accent'))
+            .fontSize(this.inlineCodeFontSize(fontSizeVal))
+            .fontColor(this.useLegacyInlineCodeStyle ? $r('app.color.ink') : $r('app.color.accent'))
         } else if (run.kind === 'math_inline') {
           if (this.enableMathLatex) {
             Span(' ' + run.text + ' ')
-              .fontFamily('monospace')
-              .fontSize(Math.max(12, fontSizeVal - 2))
+              .fontFamily(this.mathFontFamily())
+              .fontStyle(this.chatMathFont === 'stixTwo' ? FontStyle.Italic : FontStyle.Normal)
+              .fontSize(Math.max(12, fontSizeVal - 1))
               .fontColor($r('app.color.accent'))
           } else {
             Span('$' + run.text + '$')
@@ -369,18 +460,41 @@ export struct MessageBody {
       this.inlineTextView(block.text, this.headingSize(block.level), true)
     } else if (block.kind === 'hr') {
       Divider().color($r('app.color.line')).margin({ top: 4, bottom: 4 })
+    } else if (block.kind === 'details') {
+      MdDetailsBlockView({
+        summary: block.summary || '详情',
+        bodyText: block.text,
+        defaultOpen: block.open === true,
+        bodyFontSize: this.bodyFontSize,
+        codeFontSize: this.codeFontSize,
+        enableMarkdown: this.enableMarkdown,
+        enableMathLatex: this.enableMathLatex,
+        chatMathFont: this.chatMathFont,
+        useLegacyInlineCodeStyle: this.useLegacyInlineCodeStyle,
+        useLegacyCodeBlockStyle: this.useLegacyCodeBlockStyle,
+        useLegacyDetailsBlockStyle: this.useLegacyDetailsBlockStyle,
+        onPreviewRich: (k: RichPreviewKind, t: string, c: string) => this.onPreviewRich(k, t, c),
+        onOpenUrl: (u: string) => this.onOpenUrl(u),
+        onViewImage: (u: string, a: string) => this.onViewImage(u, a),
+        onAskDraft: (d: string) => this.onAskDraft(d)
+      })
     } else if (block.kind === 'gen_ui') {
       GenUiRenderer({ source: block.text, onAskDraft: this.onAskDraft })
     } else if (block.kind === 'math_block') {
       if (this.enableMathLatex) {
         Column({ space: 6 }) {
           Row() {
-            Text('LaTeX 公式').fontSize(11).fontColor($r('app.color.muted')).layoutWeight(1)
+            Text(this.chatMathFont === 'stixTwo' ? 'LaTeX 公式 · STIX Two' : 'LaTeX 公式')
+              .fontSize(11).fontColor($r('app.color.muted')).layoutWeight(1)
             Button('渲染预览').height(24).fontSize(11).backgroundColor($r('app.color.surface'))
               .fontColor($r('app.color.accent')).padding({ left: 8, right: 8 })
               .onClick(() => this.onPreviewRich('math', '数学公式', block.text))
           }.width('100%')
-          Text(block.text).fontFamily('monospace').fontSize(this.codeFontSize).lineHeight(this.codeFontSize + 7)
+          Text(block.text)
+            .fontFamily(this.mathFontFamily())
+            .fontStyle(this.chatMathFont === 'stixTwo' ? FontStyle.Italic : FontStyle.Normal)
+            .fontSize(this.codeFontSize + 1)
+            .lineHeight(this.codeFontSize + 8)
             .fontColor($r('app.color.ink')).copyOption(CopyOptions.LocalDevice)
         }
         .padding(12).width('100%').borderRadius(12)
@@ -427,7 +541,11 @@ export struct MessageBody {
           }.alignItems(HorizontalAlign.Start)
         }.scrollable(ScrollDirection.Horizontal).width('100%')
       }
-      .padding(12).width('100%').backgroundColor($r('app.color.panel')).borderRadius(12)
+      .padding(this.useLegacyCodeBlockStyle ? { left: 10, right: 8, top: 8, bottom: 8 } : 12)
+      .width('100%')
+      .backgroundColor($r('app.color.panel'))
+      .borderRadius(this.useLegacyCodeBlockStyle ? 4 : 12)
+      .border(this.useLegacyCodeBlockStyle ? { width: { left: 3 }, color: $r('app.color.line') } : { width: 0 })
       .alignItems(HorizontalAlign.Start)
     } else if (block.kind === 'table') {
       Scroll() {
@@ -764,6 +882,63 @@ export struct MessageBody {
           .fontColor($r('app.color.ink'))
           .copyOption(CopyOptions.LocalDevice)
         }
+      }
+
+      if (this.previewLinkUrl.length > 0) {
+        Column({ space: 6 }) {
+          Text('链接预览')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.muted'))
+          Text(decodeReadableLinkUrl(this.previewLinkUrl))
+            .fontSize(12)
+            .fontColor($r('app.color.accent'))
+            .copyOption(CopyOptions.LocalDevice)
+            .width('100%')
+          Row({ space: 8 }) {
+            Button('打开链接')
+              .type(ButtonType.Normal)
+              .height(26)
+              .fontSize(11)
+              .borderRadius(6)
+              .fontColor($r('app.color.on_accent'))
+              .backgroundColor($r('app.color.accent'))
+              .onClick(() => {
+                const target = this.previewLinkUrl;
+                this.previewLinkUrl = '';
+                this.onOpenUrl(target);
+              })
+            Button('复制链接')
+              .type(ButtonType.Normal)
+              .height(26)
+              .fontSize(11)
+              .borderRadius(6)
+              .fontColor($r('app.color.ink'))
+              .backgroundColor($r('app.color.surface'))
+              .onClick(() => {
+                this.copyCode(this.previewLinkUrl, '链接已复制');
+                this.previewLinkUrl = '';
+              })
+            Blank()
+            Button('关闭')
+              .type(ButtonType.Normal)
+              .height(26)
+              .fontSize(11)
+              .borderRadius(6)
+              .fontColor($r('app.color.muted'))
+              .backgroundColor(Color.Transparent)
+              .onClick(() => {
+                this.previewLinkUrl = '';
+              })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(10)
+        .borderRadius(10)
+        .backgroundColor($r('app.color.panel'))
+        .border({ width: 1, color: $r('app.color.line') })
+        .alignItems(HorizontalAlign.Start)
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

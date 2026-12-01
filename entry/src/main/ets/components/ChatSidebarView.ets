@@ -1,4 +1,11 @@
 import { Conversation, Persona } from '../core/Models';
+import {
+  SidebarActionId,
+  SidebarLayoutConfig,
+  defaultSidebarLayout,
+  normalizeSidebarLayout,
+  sidebarActionLabel
+} from '../core/SidebarLayout';
 import { formatChatDateGroupLabel, isChatDrawerGroupStart } from '../core/ChatAuxService';
 import { ImmersiveMaterialStyle } from '../core/ImmersiveMaterialStyle';
 import { SystemMotion } from '../core/SystemMotion';
@@ -22,6 +29,7 @@ export struct ChatSidebarView {
   @Prop settingsLabel: string = '设置';
   @Prop picking: boolean = false;
   @Prop bottomInset: number = 0;
+  @Prop sidebarLayout: SidebarLayoutConfig = defaultSidebarLayout();
 
   @StorageProp('immersiveLightEnabled') immersiveLight: boolean = true;
   @StorageProp('windowTopInsetVp') winTopInset: number = 0;
@@ -45,7 +53,53 @@ export struct ChatSidebarView {
   onRemoveChat: (c: Conversation) => void = () => {};
   onSaveUserName: (name: string) => void = () => {};
   onOpenTranslate: () => void = () => {};
+  onOpenGlobalSearch: () => void = () => {};
   onOpenSettings: () => void = () => {};
+  onSidebarAction: (id: SidebarActionId) => void = () => {};
+
+  private visibleZoneItems(topZone: boolean): SidebarActionId[] {
+    const norm = normalizeSidebarLayout(this.sidebarLayout);
+    const list = topZone ? norm.topItems : norm.bottomItems;
+    return list.filter((id: SidebarActionId): boolean => norm.hiddenItems.indexOf(id) < 0);
+  }
+
+  private actionSymbol(id: SidebarActionId): Resource {
+    if (id === 'new_chat') return $r('sys.symbol.square_and_pencil');
+    if (id === 'assistants') return $r('sys.symbol.person_2');
+    if (id === 'creation') return $r('sys.symbol.paintbrush');
+    if (id === 'search') return $r('sys.symbol.magnifyingglass');
+    if (id === 'translate') return $r('sys.symbol.translate');
+    if (id === 'workspace') return $r('sys.symbol.folder');
+    if (id === 'browser') return $r('sys.symbol.compass');
+    if (id === 'stats') return $r('sys.symbol.rectangle_stack');
+    if (id === 'mcp') return $r('sys.symbol.wrench_and_screwdriver');
+    if (id === 'backup') return $r('sys.symbol.icloud');
+    return $r('sys.symbol.gearshape');
+  }
+
+  private triggerAction(id: SidebarActionId): void {
+    if (id === 'new_chat') {
+      this.onCloseDrawer();
+      this.onSelectChat('');
+      return;
+    }
+    if (id === 'search') {
+      this.onOpenGlobalSearch();
+      return;
+    }
+    if (id === 'translate') {
+      this.onCloseDrawer();
+      this.onOpenTranslate();
+      return;
+    }
+    if (id === 'settings') {
+      this.onCloseDrawer();
+      this.onOpenSettings();
+      return;
+    }
+    this.onCloseDrawer();
+    this.onSidebarAction(id);
+  }
 
   build() {
     Column({ space: 10 }) {
@@ -94,6 +148,16 @@ export struct ChatSidebarView {
         .borderRadius(20)
         .backgroundColor($r('app.color.surface'))
 
+        Button('全文')
+          .type(ButtonType.Normal)
+          .height(38)
+          .fontSize(11)
+          .borderRadius(19)
+          .padding({ left: 10, right: 10 })
+          .fontColor($r('app.color.accent'))
+          .backgroundColor($r('app.color.tint'))
+          .onClick(() => { this.onOpenGlobalSearch(); })
+
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.square_and_pencil'))
             .fontSize(17)
@@ -110,6 +174,33 @@ export struct ChatSidebarView {
         })
       }
       .width('100%')
+
+      if (this.visibleZoneItems(true).length > 0) {
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach(this.visibleZoneItems(true), (actId: SidebarActionId) => {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 4 }) {
+                  SymbolGlyph(this.actionSymbol(actId))
+                    .fontSize(13)
+                    .fontColor([$r('app.color.ink')])
+                  Text(sidebarActionLabel(actId))
+                    .fontSize(11)
+                    .fontColor($r('app.color.ink'))
+                }
+              }
+              .height(28)
+              .padding({ left: 9, right: 9 })
+              .borderRadius(14)
+              .backgroundColor($r('app.color.surface'))
+              .onClick(() => { this.triggerAction(actId); })
+            }, (actId: SidebarActionId): string => 'top_' + actId)
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+      }
 
       Row({ space: 10 }) {
         KelivoAvatarBadge({
@@ -339,29 +430,26 @@ export struct ChatSidebarView {
               this.drawerEditingUser = true;
             })
 
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.translate'))
-              .fontSize(19)
-              .fontColor([$r('app.color.ink')])
+          Scroll() {
+            Row({ space: 2 }) {
+              ForEach(this.visibleZoneItems(false), (actId: SidebarActionId) => {
+                Button({ type: ButtonType.Circle }) {
+                  SymbolGlyph(this.actionSymbol(actId))
+                    .fontSize(18)
+                    .fontColor([$r('app.color.ink')])
+                }
+                .width(36)
+                .height(36)
+                .padding(0)
+                .backgroundColor(Color.Transparent)
+                .accessibilityText(sidebarActionLabel(actId))
+                .onClick(() => { this.triggerAction(actId); })
+              }, (actId: SidebarActionId): string => 'bot_' + actId)
+            }
           }
-          .width(38)
-          .height(38)
-          .padding(0)
-          .backgroundColor(Color.Transparent)
-          .accessibilityText(this.translateToolLabel)
-          .onClick(() => { this.onOpenTranslate(); })
-
-          Button({ type: ButtonType.Circle }) {
-            SymbolGlyph($r('sys.symbol.gearshape'))
-              .fontSize(19)
-              .fontColor([$r('app.color.ink')])
-          }
-          .width(38)
-          .height(38)
-          .padding(0)
-          .backgroundColor(Color.Transparent)
-          .accessibilityText(this.settingsLabel)
-          .onClick(() => { this.onOpenSettings(); })
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .constraintSize({ maxWidth: 165 })
         }
         .width('100%')
         .padding({ top: 4 })

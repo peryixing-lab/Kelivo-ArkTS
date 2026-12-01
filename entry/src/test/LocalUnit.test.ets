@@ -31,18 +31,23 @@ import {
   defaultChatItemDisplay,
   defaultGenerationParams,
   defaultModelSpec,
+  deepCloneMessages,
   estimateTokens,
   initialWorkspace,
   isOpenCodeGoEndpoint,
   isProviderConfigured,
   messageText,
+  mumuApiPreset,
   normalizeAppearanceConfig,
   normalizeInstructionCards,
   normalizeQuickPhrases,
   normalizeWorldBooks,
   openCodeGoSessionId,
   preset,
-  resolveActiveModel
+  resolveActiveModel,
+  resolveEffectiveApiKey,
+  seanAiPreset,
+  xinyunPreset
 } from '../main/ets/core/Models';
 import {
   OpenCodeGoAuthError,
@@ -61,6 +66,7 @@ import {
 } from '../main/ets/core/PromptEngine';
 import {
   parseOpenCodeGoUsage,
+  parseProviderBalanceExpression,
   resolveEffectiveProxy,
   setGlobalHttpProxy,
   shouldBypassProxy
@@ -106,16 +112,19 @@ import {
   makeAdvancedChatCall,
   makeChatCall,
   parseReply,
-  parseRichReply
+  parseRichReply,
+  shouldKeepClaudeThinkingBlock
 } from '../main/ets/core/Protocol';
 import { decodeArchive, encodeArchive } from '../main/ets/core/ChatArchive';
-import { fromProviderLink, fromProviderText, toProviderLink } from '../main/ets/core/ProviderLink';
+import { formatClaudePlanSeatLabel, fromProviderLink, fromProviderText, toProviderLink } from '../main/ets/core/ProviderLink';
 import { markKeyError, markKeySuccess, selectApiKey } from '../main/ets/core/KeyPool';
 import {
+  decodeReadableLinkUrl,
   findStableMarkdownPrefixEnd,
   highlightCode,
   parseMarkdownBlocks,
   parseMdInlines,
+  scanChatAutolinkEnd,
   splitInlineTail
 } from '../main/ets/core/MarkdownParser';
 import { StreamTextSmoother } from '../main/ets/core/StreamSmoother';
@@ -141,6 +150,7 @@ import { ToolCallGroup, ToolExecutionOutput, accumulateToolDeltas, groupToolCall
 import {
   applyChatCompletionsBuiltInSearch,
   isBuiltInSearchEnabled,
+  isGrokProvider,
   needsMoonshotBuiltinSearchLoop,
   requiresResponsesApiForBuiltInSearch,
   supportsBuiltInSearch,
@@ -179,10 +189,36 @@ import {
 } from '../main/ets/core/ThirdPartyImport';
 import {
   buildUnifiedDiff,
+  encodeEditableTextSnapshot,
   matchSimpleGlob,
+  previewKindForWorkspacePath,
   redactEnvSecrets,
-  resolveSafeWorkspacePath
+  resolveSafeWorkspacePath,
+  validateEditableTextBytes
 } from '../main/ets/core/WorkspaceDiff';
+import {
+  BUILTIN_TRANSLATION_LANGUAGES,
+  TranslationPreferences,
+  createCustomTranslationLanguage,
+  isValidCustomFlagEmoji,
+  normalizeTranslationPreferences
+} from '../main/ets/core/TranslationLanguages';
+import {
+  GEMINI_DEFAULT_TTS_MODEL,
+  migrateGeminiTtsModel,
+  pcm16ToWav
+} from '../main/ets/core/Narration';
+import { convertUsdToCurrency, estimateUsageCost } from '../main/ets/core/UsageLedger';
+import {
+  ALL_SIDEBAR_ACTIONS,
+  normalizeSidebarLayout,
+  toggleSidebarItemHidden,
+  toggleSidebarItemZone
+} from '../main/ets/core/SidebarLayout';
+import {
+  aspectRatioToPixelSize,
+  detectMediaAdapterFamily
+} from '../main/ets/core/MediaCreationModels';
 import { GenerationTaskTracker } from '../main/ets/core/BackgroundGeneration';
 import { ChatGenerationJob, GenerationSessionRegistry } from '../main/ets/core/GenerationSession';
 import {
@@ -3088,6 +3124,173 @@ export default function localUnitTest() {
         builtinCodeExec: true
       });
       expect(gemCodeCall.body.includes('"codeExecution"')).assertTrue();
+    });
+  });
+
+  describe('KelivoV138Update', () => {
+    it('SeanAiTrialKeyAndNewPresets', 0, () => {
+      const sean = seanAiPreset();
+      const trialKey = resolveEffectiveApiKey(sean, '');
+      expect(trialKey.startsWith('sk-')).assertTrue();
+      expect(trialKey.length > 20).assertTrue();
+      expect(resolveEffectiveApiKey(sean, 'sk-user-custom')).assertEqual('sk-user-custom');
+      expect(mumuApiPreset().id).assertEqual('mumu-api');
+      expect(mumuApiPreset().baseUrl.includes('mutoken')).assertTrue();
+      expect(xinyunPreset().baseUrl.includes('xinyun')).assertTrue();
+    });
+
+    it('BalancePathAndStrictGrokDetection', 0, () => {
+      const jsonRaw = '{"data":{"wallet":{"balance":42.75},"items":[{"amount":12}],"total":100,"used":25,"quota":1000000}}';
+      expect(parseProviderBalanceExpression(jsonRaw, 'data.wallet.balance')).assertEqual('42.75');
+      expect(parseProviderBalanceExpression(jsonRaw, 'data.items.0.amount')).assertEqual('12');
+      expect(parseProviderBalanceExpression(jsonRaw, 'data.total - data.used')).assertEqual('75');
+      expect(parseProviderBalanceExpression(jsonRaw, 'data.quota / 500000')).assertEqual('2');
+      let threwMissing = false;
+      try {
+        parseProviderBalanceExpression(jsonRaw, 'data.missing.field');
+      } catch (_) {
+        threwMissing = true;
+      }
+      expect(threwMissing).assertTrue();
+
+      const evilRelay = preset('relay-1', 'Custom Relay', 'openai', 'https://not-x.ai.example.com/v1', 'grok-4');
+      expect(isGrokProvider(evilRelay)).assertFalse();
+      const realXai = preset('xai-1', 'xAI Direct', 'openai', 'https://api.x.ai/v1', 'grok-4');
+      expect(isGrokProvider(realXai)).assertTrue();
+    });
+
+    it('ClaudeThinkingBlockAndPlanSeatLabel', 0, () => {
+      const claudeProv = preset('cl', 'Claude', 'anthropic', 'https://api.anthropic.com/v1', 'claude-sonnet-4-6');
+      expect(shouldKeepClaudeThinkingBlock(claudeProv, 'chain of thought', '')).assertFalse();
+      expect(shouldKeepClaudeThinkingBlock(claudeProv, 'chain of thought', 'sig_abc')).assertTrue();
+      expect(formatClaudePlanSeatLabel('claude_team', 'default_claude_max_20x')).assertEqual('Team 20x');
+      expect(formatClaudePlanSeatLabel('claude_pro', '')).assertEqual('Pro');
+    });
+
+    it('Pcm16ToWavAndGeminiTtsMigration', 0, () => {
+      const pcm = new Uint8Array([1, 2, 3, 4, 5, 6]);
+      const wav = pcm16ToWav(pcm, 24000, 1);
+      expect(wav.byteLength).assertEqual(44 + pcm.byteLength);
+      expect(String.fromCharCode(wav[0], wav[1], wav[2], wav[3])).assertEqual('RIFF');
+      expect(String.fromCharCode(wav[8], wav[9], wav[10], wav[11])).assertEqual('WAVE');
+      expect(migrateGeminiTtsModel('https://generativelanguage.googleapis.com/v1beta', 'gemini-2.5-flash-preview-tts'))
+        .assertEqual(GEMINI_DEFAULT_TTS_MODEL);
+      expect(migrateGeminiTtsModel('https://custom-proxy.example.com/v1beta', 'gemini-2.5-flash-preview-tts'))
+        .assertEqual('gemini-2.5-flash-preview-tts');
+    });
+
+    it('TranslationLanguagesAndWorkspaceSnapshotValidation', 0, () => {
+      expect(BUILTIN_TRANSLATION_LANGUAGES.length >= 13).assertTrue();
+      expect(isValidCustomFlagEmoji('🇨🇭')).assertTrue();
+      expect(isValidCustomFlagEmoji('🚀')).assertTrue();
+      expect(isValidCustomFlagEmoji('CH')).assertFalse();
+      const chLang = createCustomTranslationLanguage('Swiss German', '🇨🇭');
+      const rawPrefs: TranslationPreferences = {
+        hiddenBuiltinIds: [],
+        customLanguages: [chLang],
+        sourceLangId: 'auto',
+        targetLangId: chLang.id
+      };
+      const prefs = normalizeTranslationPreferences(rawPrefs);
+      expect(prefs.customLanguages.length).assertEqual(1);
+      expect(prefs.targetLangId).assertEqual(chLang.id);
+
+      expect(previewKindForWorkspacePath('notes/plan.md')).assertEqual('markdown');
+      expect(previewKindForWorkspacePath('ui/card.html')).assertEqual('html');
+      expect(previewKindForWorkspacePath('src/app.ets')).assertEqual('');
+
+      const nulRes = validateEditableTextBytes(new Uint8Array([65, 0, 66]));
+      expect(nulRes.ok).assertFalse();
+      const bomCrLf = encodeEditableTextSnapshot('line1\nline2', '\r\n', true);
+      expect(bomCrLf[0]).assertEqual(0xEF);
+      expect(bomCrLf[1]).assertEqual(0xBB);
+      expect(bomCrLf[2]).assertEqual(0xBF);
+      const decRes = validateEditableTextBytes(bomCrLf);
+      expect(decRes.ok).assertTrue();
+      expect(decRes.hasBom).assertTrue();
+      expect(decRes.lineEnding).assertEqual('\r\n');
+      expect(decRes.text).assertEqual('line1\nline2');
+    });
+
+    it('MarkdownAutolinkDetailsAndDecodedUrl', 0, () => {
+      const sample = '请看 https://example.com/docs/测试页面，继续阅读';
+      const urlStart = sample.indexOf('https://');
+      const end = scanChatAutolinkEnd(sample, urlStart);
+      expect(sample.slice(urlStart, end)).assertEqual('https://example.com/docs/');
+      const wiki = 'see https://example.com/wiki/a(1). next';
+      const wikiStart = wiki.indexOf('https://');
+      const wikiEnd = scanChatAutolinkEnd(wiki, wikiStart);
+      expect(wiki.slice(wikiStart, wikiEnd)).assertEqual('https://example.com/wiki/a(1)');
+      expect(decodeReadableLinkUrl('https://zh.wikipedia.org/wiki/%E9%B8%BF%E8%92%99'))
+        .assertEqual('https://zh.wikipedia.org/wiki/鸿蒙');
+
+      const blocks = parseMarkdownBlocks('<details>\n<summary>点击展开</summary>\n\n内部 **内容**\n\n</details>');
+      const detailsBlock = blocks.find((b): boolean => b.kind === 'details');
+      expect(detailsBlock !== undefined).assertTrue();
+      expect(detailsBlock?.summary).assertEqual('点击展开');
+      expect((detailsBlock?.text || '').includes('内容')).assertTrue();
+    });
+
+    it('UsageLedgerSidebarLayoutAndDeepClone', 0, () => {
+      const cost = estimateUsageCost('gpt-4.1', {
+        promptTokens: 1000000,
+        completionTokens: 500000,
+        cachedTokens: 400000,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 1500000,
+        durationMs: 1000
+      });
+      expect(cost.isEstimatedCost).assertTrue();
+      expect(cost.costUsd > 0).assertTrue();
+      expect(cost.savedUsd > 0).assertTrue();
+      expect(convertUsdToCurrency(10, 'CNY') > 70).assertTrue();
+
+      const layout = normalizeSidebarLayout({
+        topItems: ['new_chat'],
+        bottomItems: [],
+        hiddenItems: []
+      });
+      expect(layout.topItems.length + layout.bottomItems.length).assertEqual(ALL_SIDEBAR_ACTIONS.length);
+      const moved = toggleSidebarItemZone(layout, 'creation');
+      expect(moved.topItems.includes('creation')).assertFalse();
+      expect(moved.bottomItems.includes('creation')).assertTrue();
+      const hidden = toggleSidebarItemHidden(moved, 'mcp');
+      expect(hidden.hiddenItems.includes('mcp')).assertTrue();
+
+      const srcMsgs: ChatMessage[] = [
+        {
+          id: 'm1',
+          role: 'assistant',
+          text: 'hi',
+          model: 'm',
+          generatedImages: [{ name: 'a.png', mime: 'image/png', data: 'abc' }]
+        }
+      ];
+      const cloned = deepCloneMessages(srcMsgs);
+      cloned[0].generatedImages![0].data = 'mutated';
+      expect(srcMsgs[0].generatedImages![0].data).assertEqual('abc');
+      expect(cloned[0].generatedImages![0].data).assertEqual('mutated');
+    });
+
+    it('MediaCreationModelsRoutingAndAspectRatios', 0, () => {
+      const openai = preset('oai', 'OpenAI', 'openai', 'https://api.openai.com/v1', 'gpt-image-1');
+      const gemini = preset('gem', 'Gemini', 'gemini', 'https://generativelanguage.googleapis.com/v1beta', 'imagen-3.0-generate-002');
+      const dash = preset('dash', '百炼', 'openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'wan2.6-image');
+      const ark = preset('ark', '火山方舟', 'openai', 'https://ark.cn-beijing.volces.com/api/v3', 'doubao-seedance-1-0-pro');
+
+      expect(detectMediaAdapterFamily(openai, 'gpt-image-1', 'image')).assertEqual('openai_images');
+      expect(detectMediaAdapterFamily(openai, 'sora-2', 'video')).assertEqual('openai_videos');
+      expect(detectMediaAdapterFamily(gemini, 'imagen-3.0-generate-002', 'image')).assertEqual('gemini_imagen');
+      expect(detectMediaAdapterFamily(gemini, 'gemini-2.5-flash-image', 'image')).assertEqual('gemini_native_image');
+      expect(detectMediaAdapterFamily(gemini, 'veo-2.0-generate-001', 'video')).assertEqual('gemini_veo');
+      expect(detectMediaAdapterFamily(dash, 'wan2.6-image', 'image')).assertEqual('dashscope');
+      expect(detectMediaAdapterFamily(ark, 'doubao-seedance-1-0-pro', 'video')).assertEqual('ark');
+
+      const pxImg = aspectRatioToPixelSize('16:9', 'image', 'standard');
+      expect(pxImg.width > pxImg.height).assertTrue();
+      const pxVid = aspectRatioToPixelSize('9:16', 'video', '1080p');
+      expect(pxVid.height > pxVid.width).assertTrue();
     });
   });
 }

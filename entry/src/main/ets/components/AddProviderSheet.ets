@@ -4,11 +4,32 @@ import { BrandIconId } from '../core/BrandIcons';
 import { ChatGptLogin } from '../core/ChatGptLogin';
 import { PlanSession, savePlanSession } from '../core/ChatGptSession';
 import { hexWithAlpha } from '../core/ImmersiveUtils';
-import { ApiFamily, Provider, checkEndpoint, preset } from '../core/Models';
+import { ApiFamily, ModelSpec, Provider, checkEndpoint, defaultModelSpec, preset, seanAiPreset } from '../core/Models';
 import { OpenCodeGoLogin } from '../core/OpenCodeGoLogin';
 import { OpenCodeGoSession } from '../core/OpenCodeGoSession';
 import { newId } from '../core/Storage';
 import { KelivoAvatarBadge } from './KelivoChrome';
+
+interface QuickProviderPresetOption {
+  id: string;
+  label: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+}
+
+const OPENAI_QUICK_PRESETS: QuickProviderPresetOption[] = [
+  { id: 'sean-ai', label: 'Sean AI (免密试聊)', name: 'Sean AI', baseUrl: 'https://speed.toter.me/v1', model: 'deepseek-v4.1-flash' },
+  { id: 'mumu-api', label: 'Mumu API', name: 'Mumu API', baseUrl: 'https://api.mutoken.top/v1', model: '' },
+  { id: 'xinyun', label: '芯云', name: '芯云', baseUrl: 'https://xinyuntoken.com/v1', model: '' },
+  { id: 'deepseek', label: 'DeepSeek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { id: 'siliconflow', label: '硅基流动', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: '' },
+  { id: 'openrouter', label: 'OpenRouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: '' },
+  { id: 'qwen', label: '阿里云百炼', name: '阿里云百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: '' },
+  { id: 'volcengine', label: '火山引擎 Ark', name: '火山引擎 Ark', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: '' },
+  { id: 'zhipu', label: '智谱 GLM', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: '' },
+  { id: 'xai', label: 'xAI Grok', name: 'xAI Grok', baseUrl: 'https://api.x.ai/v1', model: '' }
+];
 
 const OPENAI_DEFAULT_BASE = 'https://api.openai.com/v1';
 const OPENAI_DEFAULT_PATH = '/chat/completions';
@@ -38,6 +59,7 @@ export struct AddProviderSheet {
   @State openaiKey: string = '';
   @State openaiBase: string = OPENAI_DEFAULT_BASE;
   @State openaiPath: string = OPENAI_DEFAULT_PATH;
+  @State openaiPresetId: string = '';
 
   // Google
   @State googleEnabled: boolean = true;
@@ -79,6 +101,14 @@ export struct AddProviderSheet {
   private switchTab(idx: number): void {
     this.activeTabIndex = idx;
     this.formError = '';
+  }
+
+  private applyQuickPreset(item: QuickProviderPresetOption): void {
+    this.openaiPresetId = item.id;
+    this.openaiName = item.name;
+    this.openaiBase = item.baseUrl;
+    this.openaiPath = OPENAI_DEFAULT_PATH;
+    this.openaiUseResponse = false;
   }
 
   private previewBase(tab: number): string {
@@ -277,6 +307,22 @@ export struct AddProviderSheet {
       const prov = preset(newId(), displayName, family, checkedBase, '');
       prov.enabled = enabledState;
       prov.chatPath = chatPath;
+      if (this.activeTabIndex === 0 && this.openaiPresetId === 'sean-ai') {
+        const sea = seanAiPreset();
+        prov.model = sea.model;
+        prov.models = sea.models ? sea.models.map((m: ModelSpec): ModelSpec => defaultModelSpec(m.id)) : [];
+        if (prov.models.length >= 4) {
+          prov.models[3].vision = true;
+          prov.models[3].tools = true;
+          prov.models[3].reasoning = true;
+        }
+      } else if (this.activeTabIndex === 0 && this.openaiPresetId) {
+        const matched = OPENAI_QUICK_PRESETS.find((q: QuickProviderPresetOption): boolean => q.id === this.openaiPresetId);
+        if (matched && matched.model) {
+          prov.model = matched.model;
+          prov.models = [defaultModelSpec(matched.model)];
+        }
+      }
       await this.onCreateProvider(prov, rawKey);
       this.onClose();
     } catch (e) {
@@ -310,6 +356,22 @@ export struct AddProviderSheet {
   @Builder
   private openaiForm() {
     Column({ space: 10 }) {
+      this.fieldLabel('快捷预设')
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(OPENAI_QUICK_PRESETS, (item: QuickProviderPresetOption) => {
+          Button(item.label)
+            .height(28)
+            .fontSize(12)
+            .padding({ left: 10, right: 10 })
+            .margin({ right: 6, bottom: 6 })
+            .borderRadius(999)
+            .backgroundColor(this.openaiPresetId === item.id ? $r('app.color.tint') : $r('app.color.surface'))
+            .fontColor(this.openaiPresetId === item.id ? $r('app.color.accent') : $r('app.color.ink'))
+            .onClick(() => { this.applyQuickPreset(item); })
+        }, (item: QuickProviderPresetOption) => item.id)
+      }
+      .width('100%')
+
       Column() {
         Row() {
           Text('是否启用')

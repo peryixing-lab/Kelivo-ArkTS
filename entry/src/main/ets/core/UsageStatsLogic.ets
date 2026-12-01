@@ -1,4 +1,56 @@
 import { Persona, UsageStatRow } from './Models';
+import { UsageEventRow, UsagePurpose, convertUsdToCurrency, usagePurposeLabel } from './UsageLedger';
+
+export type StatsRangePreset = 'today' | '7d' | '30d' | '90d' | 'all';
+export type LedgerMetricKind = 'tokens' | 'cost' | 'requests' | 'cache';
+export type LedgerBreakdownDim = 'provider' | 'model' | 'purpose' | 'assistant';
+
+export interface LedgerRankRow {
+  key: string;
+  label: string;
+  totalTokens: number;
+  requests: number;
+  costDisplay: number;
+  cachedTokens: number;
+  ratioPct: number;
+}
+
+export interface LedgerDailyPoint {
+  day: string;
+  shortDay: string;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  requests: number;
+  costDisplay: number;
+  promptPct: number;
+  compPct: number;
+  valuePct: number;
+  isToday: boolean;
+}
+
+export interface LedgerDashboardData {
+  totalTokens: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalRequests: number;
+  activeDays: number;
+  totalCostDisplay: number;
+  totalSavedDisplay: number;
+  avgTokensPerReq: number;
+  cacheHitPct: number;
+  tokensDeltaPct?: number;
+  costDeltaPct?: number;
+  requestsDeltaPct?: number;
+  filteredEvents: UsageEventRow[];
+  dailySeries: LedgerDailyPoint[];
+  providerRanks: LedgerRankRow[];
+  modelRanks: LedgerRankRow[];
+  purposeRanks: LedgerRankRow[];
+  assistantRanks: LedgerRankRow[];
+}
 
 export interface UsageHeatmapCell {
   day: string;
@@ -378,5 +430,236 @@ export function computeUsageDashboard(
     recentBars,
     modelRanks,
     personaRanks
+  };
+}
+
+interface LedgerRankBucket {
+  tokens: number;
+  requests: number;
+  cost: number;
+  cached: number;
+}
+
+interface LedgerDayBucket {
+  prompt: number;
+  comp: number;
+  cached: number;
+  requests: number;
+  cost: number;
+}
+
+function startOfDayTs(dt: Date): number {
+  return new Date(dt.getFullYear(), dt.getMonth(), dt.getDate(), 0, 0, 0, 0).getTime();
+}
+
+function rangeDaysCount(range: StatsRangePreset): number {
+  if (range === 'today') return 1;
+  if (range === '7d') return 7;
+  if (range === '30d') return 30;
+  if (range === '90d') return 90;
+  return 0;
+}
+
+function computeDeltaPct(current: number, previous: number): number | undefined {
+  if (previous <= 0) {
+    return current > 0 ? 100 : undefined;
+  }
+  return Math.round(((current - previous) / previous) * 100);
+}
+
+function buildLedgerRanks(
+  src: Map<string, LedgerRankBucket>,
+  labelLookup: (k: string) => string
+): LedgerRankRow[] {
+  const rows: LedgerRankRow[] = [];
+  let maxTokens = 0;
+  src.forEach((b: LedgerRankBucket, key: string) => {
+    if (b.tokens > maxTokens) maxTokens = b.tokens;
+    rows.push({
+      key,
+      label: labelLookup(key),
+      totalTokens: b.tokens,
+      requests: b.requests,
+      costDisplay: b.cost,
+      cachedTokens: b.cached,
+      ratioPct: 0
+    });
+  });
+  rows.sort((a: LedgerRankRow, b: LedgerRankRow): number => {
+    if (b.totalTokens !== a.totalTokens) return b.totalTokens - a.totalTokens;
+    return b.requests - a.requests;
+  });
+  for (let i = 0; i < rows.length; i++) {
+    rows[i].ratioPct = maxTokens > 0 && rows[i].totalTokens > 0
+      ? Math.max(4, Math.min(100, Math.round((rows[i].totalTokens / maxTokens) * 100)))
+      : 0;
+  }
+  return rows;
+}
+
+/** Compute period-filtered usage dashboard & period-over-period delta metrics from usage events. */
+export function computeLedgerDashboard(
+  events: UsageEventRow[],
+  range: StatsRangePreset,
+  metric: LedgerMetricKind,
+  currency: 'USD' | 'CNY',
+  personas: Persona[],
+  now?: Date
+): LedgerDashboardData {
+  const ref = now ? new Date(now.getTime()) : new Date();
+  const todayStart = startOfDayTs(ref);
+  const daysWin = rangeDaysCount(range);
+  const windowStart = daysWin > 0 ? todayStart - (daysWin - 1) * 86400000 : 0;
+  const prevStart = daysWin > 0 ? windowStart - daysWin * 86400000 : 0;
+
+  const filtered: UsageEventRow[] = [];
+  let prevTokens = 0;
+  let prevCost = 0;
+  let prevRequests = 0;
+
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (daysWin === 0 || ev.ts >= windowStart) {
+      filtered.push(ev);
+    } else if (ev.ts >= prevStart && ev.ts < windowStart) {
+      prevTokens += ev.totalTokens || (ev.promptTokens + ev.completionTokens);
+      prevCost += convertUsdToCurrency(ev.costUsd || 0, currency);
+      prevRequests += ev.requestCount || 1;
+    }
+  }
+
+  let promptSum = 0;
+  let compSum = 0;
+  let cachedSum = 0;
+  let reqSum = 0;
+  let costSum = 0;
+  let savedSum = 0;
+
+  const dayMap = new Map<string, LedgerDayBucket>();
+  const providerMap = new Map<string, LedgerRankBucket>();
+  const modelMap = new Map<string, LedgerRankBucket>();
+  const purposeMap = new Map<string, LedgerRankBucket>();
+  const assistantMap = new Map<string, LedgerRankBucket>();
+  const providerLabels = new Map<string, string>();
+  const personaLabels = new Map<string, string>();
+  for (let i = 0; i < personas.length; i++) {
+    personaLabels.set(personas[i].id, personas[i].name);
+  }
+
+  const bumpRank = (map: Map<string, LedgerRankBucket>, key: string, ev: UsageEventRow, cDisp: number): void => {
+    const cur = map.get(key) ?? { tokens: 0, requests: 0, cost: 0, cached: 0 };
+    cur.tokens += (ev.promptTokens + ev.completionTokens);
+    cur.requests += ev.requestCount || 1;
+    cur.cost += cDisp;
+    cur.cached += ev.cachedTokens || 0;
+    map.set(key, cur);
+  };
+
+  for (let i = 0; i < filtered.length; i++) {
+    const ev = filtered[i];
+    const pTok = Math.max(0, ev.promptTokens || 0);
+    const cTok = Math.max(0, ev.completionTokens || 0);
+    const caTok = Math.max(0, ev.cachedTokens || 0);
+    const reqs = Math.max(1, ev.requestCount || 1);
+    const cDisp = convertUsdToCurrency(ev.costUsd || 0, currency);
+    const sDisp = convertUsdToCurrency(ev.savedUsd || 0, currency);
+
+    promptSum += pTok;
+    compSum += cTok;
+    cachedSum += caTok;
+    reqSum += reqs;
+    costSum += cDisp;
+    savedSum += sDisp;
+
+    const db = dayMap.get(ev.day) ?? { prompt: 0, comp: 0, cached: 0, requests: 0, cost: 0 };
+    db.prompt += pTok;
+    db.comp += cTok;
+    db.cached += caTok;
+    db.requests += reqs;
+    db.cost += cDisp;
+    dayMap.set(ev.day, db);
+
+    const pKey = ev.providerId || ev.providerName || 'unknown';
+    if (!providerLabels.has(pKey)) {
+      providerLabels.set(pKey, ev.providerName || pKey || '未知服务商');
+    }
+    bumpRank(providerMap, pKey, ev, cDisp);
+    bumpRank(modelMap, ev.modelId || '未知模型', ev, cDisp);
+    bumpRank(purposeMap, ev.purpose || 'chat', ev, cDisp);
+    bumpRank(assistantMap, ev.assistantId || 'default', ev, cDisp);
+  }
+
+  let activeDays = 0;
+  dayMap.forEach((b: LedgerDayBucket) => {
+    if (b.prompt + b.comp > 0 || b.requests > 0) activeDays++;
+  });
+
+  const barDays = daysWin > 0 && daysWin <= 14 ? daysWin : 14;
+  const dailySeries: LedgerDailyPoint[] = [];
+  let maxBarTokens = 0;
+  let maxMetricVal = 0;
+  for (let off = barDays - 1; off >= 0; off--) {
+    const dt = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() - off);
+    const b = dayMap.get(formatLocalDay(dt));
+    const tok = b ? (b.prompt + b.comp) : 0;
+    if (tok > maxBarTokens) maxBarTokens = tok;
+    const mv = !b ? 0 : (
+      metric === 'cost' ? b.cost :
+      metric === 'requests' ? b.requests :
+      metric === 'cache' ? b.cached : tok
+    );
+    if (mv > maxMetricVal) maxMetricVal = mv;
+  }
+
+  for (let off = barDays - 1; off >= 0; off--) {
+    const dt = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() - off);
+    const dayStr = formatLocalDay(dt);
+    const b = dayMap.get(dayStr);
+    const pr = b ? b.prompt : 0;
+    const cp = b ? b.comp : 0;
+    const ca = b ? b.cached : 0;
+    const tot = pr + cp;
+    const req = b ? b.requests : 0;
+    const cd = b ? b.cost : 0;
+    const pcts = computeStackedBarPcts(pr, cp, maxBarTokens);
+    const mv = metric === 'cost' ? cd : (metric === 'requests' ? req : (metric === 'cache' ? ca : tot));
+    const valPct = maxMetricVal > 0 && mv > 0 ? Math.max(4, Math.min(100, Math.round((mv / maxMetricVal) * 100))) : 0;
+    dailySeries.push({
+      day: dayStr,
+      shortDay: dayStr.slice(5),
+      promptTokens: pr,
+      completionTokens: cp,
+      cachedTokens: ca,
+      totalTokens: tot,
+      requests: req,
+      costDisplay: cd,
+      promptPct: pcts.promptPct,
+      compPct: pcts.compPct,
+      valuePct: valPct,
+      isToday: off === 0
+    });
+  }
+
+  const totalTokens = promptSum + compSum;
+  return {
+    totalTokens,
+    promptTokens: promptSum,
+    completionTokens: compSum,
+    cachedTokens: cachedSum,
+    totalRequests: reqSum,
+    activeDays,
+    totalCostDisplay: costSum,
+    totalSavedDisplay: savedSum,
+    avgTokensPerReq: reqSum > 0 ? Math.round(totalTokens / reqSum) : 0,
+    cacheHitPct: promptSum > 0 ? Math.round((cachedSum / promptSum) * 100) : 0,
+    tokensDeltaPct: daysWin > 0 ? computeDeltaPct(totalTokens, prevTokens) : undefined,
+    costDeltaPct: daysWin > 0 ? computeDeltaPct(costSum, prevCost) : undefined,
+    requestsDeltaPct: daysWin > 0 ? computeDeltaPct(reqSum, prevRequests) : undefined,
+    filteredEvents: filtered,
+    dailySeries,
+    providerRanks: buildLedgerRanks(providerMap, (k: string): string => providerLabels.get(k) || k),
+    modelRanks: buildLedgerRanks(modelMap, (k: string): string => k),
+    purposeRanks: buildLedgerRanks(purposeMap, (k: string): string => usagePurposeLabel(k as UsagePurpose)),
+    assistantRanks: buildLedgerRanks(assistantMap, (k: string): string => personaLabels.get(k) || (k === 'default' ? '默认助手' : k))
   };
 }

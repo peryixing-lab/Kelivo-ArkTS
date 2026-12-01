@@ -27,6 +27,7 @@ export struct BackupLocalCopiesSheet {
   @StorageProp('immersiveLightEnabled') immersiveLight: boolean = true;
   onUpdateCfg: (next: BackupPreferencesConfig) => void = () => {};
   onTakeCopyNow: () => void = () => {};
+  onPreviewCopy: (snap: LocalSnapshotMeta) => void = () => {};
   onRestoreCopy: (snap: LocalSnapshotMeta) => void = () => {};
   onExportCopy: (snap: LocalSnapshotMeta) => void = () => {};
   onDeleteCopy: (snap: LocalSnapshotMeta) => void = () => {};
@@ -340,11 +341,19 @@ export struct BackupLocalCopiesSheet {
                     .width('100%')
                 }
 
-                Row({ space: 8 }) {
+                Row({ space: 6 }) {
+                  Button('浏览对话')
+                    .layoutWeight(1)
+                    .height(34)
+                    .fontSize(12)
+                    .fontColor($r('app.color.accent'))
+                    .backgroundColor($r('app.color.tint'))
+                    .borderRadius(10)
+                    .onClick(() => { this.onPreviewCopy(snap); })
                   Button('恢复')
                     .layoutWeight(1)
                     .height(34)
-                    .fontSize(13)
+                    .fontSize(12)
                     .fontColor($r('app.color.ink'))
                     .backgroundColor($r('app.color.tint'))
                     .borderRadius(10)
@@ -352,7 +361,7 @@ export struct BackupLocalCopiesSheet {
                   Button('导出')
                     .layoutWeight(1)
                     .height(34)
-                    .fontSize(13)
+                    .fontSize(12)
                     .fontColor($r('app.color.ink'))
                     .backgroundColor($r('app.color.tint'))
                     .borderRadius(10)
@@ -360,7 +369,7 @@ export struct BackupLocalCopiesSheet {
                   Button('删除')
                     .layoutWeight(1)
                     .height(34)
-                    .fontSize(13)
+                    .fontSize(12)
                     .fontColor('#FFFFFF')
                     .backgroundColor('#D93838')
                     .borderRadius(10)

@@ -412,3 +412,16 @@ export function toProviderLink(provider: Provider, key: string): string {
   }
   return PREFIX + base64EncodeBytes(utf8ToBytes(JSON.stringify(payload)));
 }
+
+export function formatClaudePlanSeatLabel(orgType: string, rateLimitTier: string): string {
+  const lower = (orgType || '').trim().toLowerCase();
+  let plan = '';
+  if (lower === 'claude_team') plan = 'Team';
+  else if (lower === 'claude_max') plan = 'Max';
+  else if (lower === 'claude_pro') plan = 'Pro';
+  else if (lower === 'claude_enterprise') plan = 'Enterprise';
+  if (!plan) return '';
+  const tier = (rateLimitTier || '').trim().toLowerCase();
+  const m = /(?:^|_)max_(\d+x)(?:_|$)/.exec(tier);
+  return m && m[1] ? `${plan} ${m[1]}` : plan;
+}

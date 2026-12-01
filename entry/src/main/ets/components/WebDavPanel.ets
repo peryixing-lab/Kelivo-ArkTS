@@ -25,6 +25,7 @@ import {
   pickAnyBackupBytes,
   pickChatboxBackupBytes,
   pickCherryBackupBytes,
+  previewConversationsFromSnapshotBytes,
   readLocalSnapshotBytes
 } from '../core/BackupManager';
 import { makeBackupPasswordVerifier, verifyBackupPassword } from '../core/BackupCrypto';
@@ -56,6 +57,7 @@ import {
   BackupS3SettingsSheet,
   BackupWebDavSettingsSheet
 } from './BackupCloudAndCopiesSheets';
+import { LocalCopyPreviewSheet } from './LocalCopyPreviewSheet';
 
 @Component
 export struct WebDavPanel {
@@ -128,6 +130,19 @@ export struct WebDavPanel {
   @State remoteItems: RemoteBackupEntry[] = [];
   @State remoteKind: 'webdav' | 's3' = 'webdav';
   @State remoteLoading: boolean = false;
+
+  // Local copy conversation browser state
+  @State previewingSnap: LocalSnapshotMeta = {
+    id: '',
+    fileName: '',
+    createdAt: 0,
+    sizeBytes: 0,
+    reason: 'manual',
+    encrypted: false
+  };
+  @State previewConvs: Conversation[] = [];
+  @State previewLoading: boolean = false;
+  @State previewError: string = '';
 
   @StorageProp('windowTopInsetVp') winTopInset: number = 0;
   @StorageProp('windowBottomInsetVp') winBottomInset: number = 0;
@@ -542,6 +557,46 @@ export struct WebDavPanel {
       this.showToast('恢复失败：' + ((e as Error).message || '文件可能已损坏'), true);
     } finally {
       this.busy = false;
+    }
+  }
+
+  private async openSnapshotPreview(snap: LocalSnapshotMeta): Promise<void> {
+    const ctx = this.host();
+    if (!ctx) return;
+    this.previewingSnap = snap;
+    this.previewConvs = [];
+    this.previewError = '';
+    this.previewLoading = true;
+    this.activeSheet = 'copy_preview';
+    try {
+      const bytes = await readLocalSnapshotBytes(ctx.filesDir, snap.fileName);
+      let convs = await previewConversationsFromSnapshotBytes(ctx, bytes);
+      this.previewConvs = convs;
+    } catch (e) {
+      const msg = (e as Error).message || String(e);
+      if (msg.includes('密码') || msg.includes('解密')) {
+        try {
+          const bytes = await readLocalSnapshotBytes(ctx.filesDir, snap.fileName);
+          const convs = await previewConversationsFromSnapshotBytes(
+            ctx,
+            bytes,
+            '',
+            (isRetry: boolean) => this.promptPasswordModal('unlock', isRetry)
+          );
+          this.previewingSnap = snap;
+          this.previewConvs = convs;
+          this.previewError = '';
+          this.activeSheet = 'copy_preview';
+          return;
+        } catch (e2) {
+          this.activeSheet = 'copy_preview';
+          this.previewError = (e2 as Error).message || '读取加密副本失败';
+          return;
+        }
+      }
+      this.previewError = '读取本地副本失败：' + msg;
+    } finally {
+      this.previewLoading = false;
     }
   }
 
@@ -1483,6 +1538,7 @@ export struct WebDavPanel {
         summaryText: this.copiesSummaryText(),
         onUpdateCfg: (next: BackupPreferencesConfig) => { this.saveCfg(next); },
         onTakeCopyNow: () => { this.doTakeCopyNow().catch(() => {}); },
+        onPreviewCopy: (snap: LocalSnapshotMeta) => { this.openSnapshotPreview(snap).catch(() => {}); },
         onRestoreCopy: (snap: LocalSnapshotMeta) => { this.doRestoreCopyConfirm(snap); },
         onExportCopy: (snap: LocalSnapshotMeta) => { this.doExportCopy(snap).catch(() => {}); },
         onDeleteCopy: (snap: LocalSnapshotMeta) => { this.doDeleteCopyConfirm(snap); },
@@ -1523,6 +1579,14 @@ export struct WebDavPanel {
         onRestore: (item: RemoteBackupEntry) => { this.restoreRemoteItem(item).catch(() => {}); },
         onDelete: (item: RemoteBackupEntry) => { this.confirmDeleteRemoteItem(item); },
         onClose: () => { this.activeSheet = ''; }
+      })
+    } else if (this.activeSheet === 'copy_preview') {
+      LocalCopyPreviewSheet({
+        snapshot: this.previewingSnap,
+        conversations: this.previewConvs,
+        loading: this.previewLoading,
+        errorText: this.previewError,
+        onClose: () => { this.activeSheet = 'copies'; }
       })
     } else {
       Column() {}

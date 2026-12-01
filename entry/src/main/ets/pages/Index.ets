@@ -18,6 +18,7 @@ import {
   LocalSnapshotMeta,
   LocalWorkspace,
   McpServerConfig,
+  MediaTopic,
   MemoryEntry,
   MemorySettings,
   ModelDefaults,
@@ -34,12 +35,14 @@ import {
   SearchConfig,
   SearchHit,
   SearchServiceConfig,
+  SidebarLayoutConfig,
   SkillRecord,
   SystemSettings,
   TokenUsage,
   ToolCallRecord,
   ToolPermissionMode,
   ToolSchemaOverride,
+  TranslationPreferences,
   TtsConfig,
   UsageStatRow,
   UserProfileField,
@@ -51,12 +54,14 @@ import {
   defaultGenerationParams,
   defaultGlobalProxy,
   defaultInstructionCards,
+  defaultMediaTopics,
   defaultQuickPhrases,
   defaultSearchServices,
   defaultSystemSettings,
   cloneModelSpec,
   cloneProvider,
   defaultModelSpec,
+  deepCloneMessages,
   findProviderModelSpec,
   initialWorkspace,
   isProviderConfigured,
@@ -65,6 +70,8 @@ import {
   normalizeInstructionCards,
   normalizeProxyConfig,
   normalizeQuickPhrases,
+  normalizeSidebarLayout,
+  normalizeTranslationPreferences,
   normalizeWorldBooks,
   openCodeGoSessionId,
   preset,
@@ -74,9 +81,20 @@ import {
 import { ReasoningControl, effectiveEffort, reasoningBulbRayCount, reasoningControl, reasoningTokens, withReasoning } from '../core/Reasoning';
 import { ChatCall, ChatCallOptions, ReplyReasoningTimer, RichFragment, makeAdvancedChatCall } from '../core/Protocol';
 import { ChatStream, completeOnce, generateImages, setGlobalHttpProxy } from '../core/ChatClient';
-import { WorkspaceStore, exportChats, forgetKey, importChats, newId, readKey, storeKey } from '../core/Storage';
+import {
+  ConversationSearchHit,
+  ConversationSearchScope,
+  WorkspaceStore,
+  exportChats,
+  forgetKey,
+  importChats,
+  newId,
+  readKey,
+  storeKey
+} from '../core/Storage';
 import { ImportedProvider } from '../core/ProviderLink';
 import {
+  StoredMediaEntry,
   computeStorageBreakdown,
   hydrateAttachmentData,
   pickMultipleAttachments,
@@ -126,6 +144,7 @@ import {
   triggerHapticFeedback
 } from '../core/SystemBridge';
 import { StreamTextSmoother } from '../core/StreamSmoother';
+import { UsageEventRow, estimateUsageCost } from '../core/UsageLedger';
 import { formatLocalDay } from '../core/UsageStatsLogic';
 import {
   isBuiltInSearchEnabled,
@@ -138,6 +157,12 @@ import {
 } from '../core/BuiltinSearch';
 import { MessageBody } from '../components/MessageBody';
 import { PersonaEditor } from '../components/PersonaEditor';
+import {
+  WorkspaceTextSnapshot,
+  openWorkspaceTextSnapshot,
+  previewKindForWorkspacePath,
+  saveWorkspaceTextSnapshot
+} from '../core/WorkspaceTools';
 import { disconnectPlan } from '../core/ChatGptSession';
 import { disconnectOpenCodeGo } from '../core/OpenCodeGoSession';
 import { ProviderEditor } from '../components/ProviderEditor';
@@ -154,6 +179,12 @@ import { MemoryPanel } from '../components/MemoryPanel';
 import { TranslatePanel } from '../components/TranslatePanel';
 import { StatsPanel } from '../components/StatsPanel';
 import { DiagnosticsPanel, ToolSchemaCandidate } from '../components/DiagnosticsPanel';
+import { ConversationSearchSheet } from '../components/ConversationSearchSheet';
+import { DesktopNavRail, DesktopRailDestination } from '../components/DesktopNavRail';
+import { MediaCreationPanel } from '../components/MediaCreationPanel';
+import { MediaBatchRecord } from '../core/MediaCreationModels';
+import { buildGenerateImageToolDeclaration } from '../core/GenerateImageTool';
+import { SidebarActionId } from '../core/SidebarLayout';
 import { AppearancePanel } from '../components/AppearancePanel';
 import { SettingsPanel } from '../components/SettingsPanel';
 import { DefaultModelPanel } from '../components/DefaultModelPanel';
@@ -277,11 +308,16 @@ struct Index {
   @State previewKind: RichPreviewKind = 'html';
   @State previewTitle: string = '';
   @State previewCode: string = '';
+  @State previewEditable: boolean = false;
+  @State previewWsRoot: string = '';
+  @State previewSnapshot?: WorkspaceTextSnapshot = undefined;
   @State imageViewerSrc: string = '';
   @State imageViewerTitle: string = '';
   @State requestLogs: RequestLogEntry[] = [];
   @State contextLogs: ContextLogEntry[] = [];
   @State usageStats: UsageStatRow[] = [];
+  @State usageEvents: UsageEventRow[] = [];
+  @State mediaBatches: MediaBatchRecord[] = [];
   @State translateInitialText: string = '';
   @State showPromptQuickBar: boolean = false;
   @State isSystemDark: boolean = false;
@@ -295,6 +331,8 @@ struct Index {
   @State askQuestionAnswer: string = '';
   @State drawerOpen: boolean = false;
   @State drawerGlobalSearch: boolean = false;
+  @State sidebarCollapsed: boolean = false;
+  @State showGlobalMsgSearch: boolean = false;
   @State promptTabInit: number = 0;
   @State diagTabInit: number = 0;
   @State providerDetailId: string = '';
@@ -833,6 +871,7 @@ struct Index {
         onTaskResult: (updatedTask: ScheduledTask, newConv?: Conversation) => this.handleScheduledResult(updatedTask, newConv)
       });
       this.maybeAutoLocalCopy().catch(() => {});
+      this.refreshMediaBatches().catch(() => {});
     } catch (e) { this.loadError = '无法读取本地数据。' + ((e as Error).message || '请重试'); }
   }
 
@@ -1043,8 +1082,16 @@ struct Index {
       title: `${c.title} (副本)`,
       updated: Date.now(),
       pinned: false,
-      messages: c.messages.slice(),
-      personaId: c.personaId
+      messages: deepCloneMessages(c.messages),
+      personaId: c.personaId,
+      contextStartIndex: c.contextStartIndex,
+      overrideProviderId: c.overrideProviderId,
+      overrideModel: c.overrideModel,
+      overridePrompt: c.overridePrompt,
+      enabledMcpIds: c.enabledMcpIds ? c.enabledMcpIds.slice() : undefined,
+      enabledSkillIds: c.enabledSkillIds ? c.enabledSkillIds.slice() : undefined,
+      workspaceId: c.workspaceId,
+      toolPermissionMode: c.toolPermissionMode
     };
     this.putChat(copy);
     this.workspace.activeConversation = copy.id;
@@ -1669,7 +1716,14 @@ struct Index {
     if (!this.store) return this.usageStats;
     const rows = await this.store.listUsageStats();
     this.usageStats = rows;
+    await this.store.backfillUsageEventsIfNeeded(this.workspace.conversations, this.workspace.providers, rows).catch(() => {});
+    this.usageEvents = await this.store.listUsageEvents(1500).catch(() => []);
     return rows;
+  }
+
+  private async refreshMediaBatches(): Promise<void> {
+    if (!this.store) return;
+    this.mediaBatches = await this.store.listMediaBatches(undefined, 120).catch(() => []);
   }
 
   private buildToolSchemaCandidates(): ToolSchemaCandidate[] {
@@ -2015,7 +2069,8 @@ struct Index {
     this.picking = true;
     try {
       const quality = this.workspace.systemSettings?.imageUploadQuality ?? 85;
-      const files = await pickMultipleAttachments(this.host(), quality);
+      const maxTextMiB = this.appearanceCfg().textAttachmentLimitMiB ?? 32;
+      const files = await pickMultipleAttachments(this.host(), quality, maxTextMiB);
       if (files.length) this.attachedList = [...this.attachedList, ...files].slice(0, 6);
     } catch (e) { this.toast((e as Error).message || '文件选择失败'); }
     finally { this.picking = false; }
@@ -2312,6 +2367,9 @@ struct Index {
     let toolCallsUsed: ToolCallRecord[] = [];
     let replySources: SearchHit[] = [];
     const finalUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, durationMs: 0 };
+    let finishUsage: TokenUsage | undefined = undefined;
+    let requestCount: number = 1;
+    let firstTokenMs: number = 0;
     let hasUsage = false;
     let isImageTask = useImageGen;
     const reasoningTimer = new ReplyReasoningTimer();
@@ -2620,7 +2678,8 @@ struct Index {
           ...(hasSkills ? buildSkillTools() : []),
           ...(browserToolsEnabled ? buildBrowserTools() : []),
           ...deviceToolsFiltered,
-          ...(hasBoundWorkspace ? buildWorkspaceTools() : [])
+          ...(hasBoundWorkspace ? buildWorkspaceTools() : []),
+          ...(sysCfg.enableImageGenTool !== false ? [buildGenerateImageToolDeclaration()] : [])
         ];
         const registeredTools = modelSpec.tools ? assembleToolRegistry({
           searchService: activeSearch,
@@ -2724,9 +2783,14 @@ struct Index {
             finalUsage.promptTokens = loopOut.usage.promptTokens;
             finalUsage.completionTokens = loopOut.usage.completionTokens;
             finalUsage.cachedTokens = loopOut.usage.cachedTokens;
+            finalUsage.cacheWriteTokens = loopOut.usage.cacheWriteTokens;
+            finalUsage.reasoningTokens = loopOut.usage.reasoningTokens;
             finalUsage.totalTokens = loopOut.usage.totalTokens;
             hasUsage = true;
           }
+          if (loopOut.finishUsage) finishUsage = loopOut.finishUsage;
+          if (loopOut.requestCount > 0) requestCount = loopOut.requestCount;
+          if (loopOut.firstTokenMs > 0) firstTokenMs = loopOut.firstTokenMs;
         } else {
           const callOpts: ChatCallOptions = {
             modelId,
@@ -2762,6 +2826,9 @@ struct Index {
           job.stream = s;
           await s.runRich(call, (part: RichFragment) => {
             observeFragment(part);
+            if (firstTokenMs === 0 && (part.text.length > 0 || part.reasoning.length > 0)) {
+              firstTokenMs = Math.max(1, Date.now() - startTs);
+            }
             answer += part.text;
             thoughts += part.reasoning;
             if (part.generatedImages.length) genImages.push(...part.generatedImages);
@@ -2772,7 +2839,10 @@ struct Index {
               finalUsage.promptTokens = part.usage.promptTokens;
               finalUsage.completionTokens = part.usage.completionTokens;
               finalUsage.cachedTokens = part.usage.cachedTokens;
+              finalUsage.cacheWriteTokens = part.usage.cacheWriteTokens;
+              finalUsage.reasoningTokens = part.usage.reasoningTokens;
               finalUsage.totalTokens = part.usage.totalTokens;
+              finishUsage = part.usage;
               hasUsage = true;
             }
             scheduleLiveUpdate();
@@ -2842,6 +2912,10 @@ struct Index {
               model: modelId,
               createdAt: Date.now(),
               usage: recordedUsage,
+              finishUsage,
+              requestCount,
+              firstTokenMs: firstTokenMs > 0 ? firstTokenMs : undefined,
+              providerId: p.id,
               toolCalls: toolCallsUsed.length ? toolCallsUsed : undefined,
               generatedImages: genImages.length ? genImages : undefined,
               sources: replySources.length ? replySources : undefined
@@ -2856,6 +2930,10 @@ struct Index {
               reasoningDurationMs: reasoningTimer.elapsedMs || undefined,
               createdAt: Date.now(),
               usage: recordedUsage,
+              finishUsage,
+              requestCount,
+              firstTokenMs: firstTokenMs > 0 ? firstTokenMs : undefined,
+              providerId: p.id,
               toolCalls: toolCallsUsed.length ? toolCallsUsed : undefined,
               generatedImages: genImages.length ? genImages : undefined,
               sources: replySources.length ? replySources : undefined
@@ -2878,7 +2956,33 @@ struct Index {
             }
           }
           if (hasUsage) {
-            const day = formatLocalDay(new Date());
+            const nowTs = Date.now();
+            const day = formatLocalDay(new Date(nowTs));
+            const costEst = estimateUsageCost(modelId, finalUsage, p.priceRate);
+            this.store?.recordUsageEvent({
+              id: newId(),
+              ts: nowTs,
+              day,
+              conversationId: target.id,
+              messageId: nextMsg.id,
+              assistantId: latestPersonaId || 'default',
+              providerId: p.id,
+              providerName: p.name,
+              modelId,
+              purpose: 'chat',
+              requestCount,
+              promptTokens: finalUsage.promptTokens,
+              completionTokens: finalUsage.completionTokens,
+              cachedTokens: finalUsage.cachedTokens,
+              cacheWriteTokens: finalUsage.cacheWriteTokens || 0,
+              reasoningTokens: finalUsage.reasoningTokens || 0,
+              totalTokens: finalUsage.totalTokens || (finalUsage.promptTokens + finalUsage.completionTokens),
+              durationMs: finalUsage.durationMs,
+              firstTokenMs,
+              costUsd: costEst.costUsd,
+              savedUsd: costEst.savedUsd,
+              isEstimatedCost: costEst.isEstimatedCost
+            }).catch(() => {});
             this.store?.recordUsage(day, modelId, latestPersonaId,
               finalUsage.promptTokens, finalUsage.completionTokens, finalUsage.cachedTokens)
               .then(() => { this.refreshUsageStats().catch(() => {}); })
@@ -3043,7 +3147,14 @@ struct Index {
       title: '分支 · ' + c.title.slice(0, 20),
       updated: Date.now(),
       personaId: c.personaId,
-      messages: c.messages.slice(0, idx + 1)
+      messages: deepCloneMessages(c.messages.slice(0, idx + 1)),
+      overrideProviderId: c.overrideProviderId,
+      overrideModel: c.overrideModel,
+      overridePrompt: c.overridePrompt,
+      enabledMcpIds: c.enabledMcpIds ? c.enabledMcpIds.slice() : undefined,
+      enabledSkillIds: c.enabledSkillIds ? c.enabledSkillIds.slice() : undefined,
+      workspaceId: c.workspaceId,
+      toolPermissionMode: c.toolPermissionMode
     };
     this.putChat(forked);
     this.workspace.activeConversation = forked.id;
@@ -3077,6 +3188,9 @@ struct Index {
       if (m.id !== targetId) return m;
       return updateActiveMessageVersionText(m, nextText);
     });
+    if (this.expandedLongMsgIds.includes(targetId)) {
+      this.expandedLongMsgIds = this.expandedLongMsgIds.filter((id: string): boolean => id !== targetId);
+    }
     SystemMotion.springAnimate(this.getUIContext(), this.reduceMotion, () => {
       this.editingMsgId = '';
       this.editingMsgText = '';
@@ -3297,9 +3411,34 @@ struct Index {
     this.previewKind = kind;
     this.previewTitle = title;
     this.previewCode = code;
+    this.previewEditable = false;
+    this.previewWsRoot = '';
+    this.previewSnapshot = undefined;
     SystemMotion.springAnimate(this.getUIContext(), this.reduceMotion, () => {
       this.previewVisible = true;
     });
+  }
+
+  private async openWorkspaceFilePreview(wsRoot: string, relPath: string): Promise<void> {
+    const kind = previewKindForWorkspacePath(relPath);
+    if (!kind) {
+      this.toast('该文件类型不支持富文本预览');
+      return;
+    }
+    try {
+      const snap = await openWorkspaceTextSnapshot(wsRoot, relPath);
+      this.previewKind = kind as RichPreviewKind;
+      this.previewTitle = relPath;
+      this.previewCode = snap.content;
+      this.previewEditable = true;
+      this.previewWsRoot = wsRoot;
+      this.previewSnapshot = snap;
+      SystemMotion.springAnimate(this.getUIContext(), this.reduceMotion, () => {
+        this.previewVisible = true;
+      });
+    } catch (e) {
+      this.toast((e as Error).message || '无法打开工作区文件预览');
+    }
   }
 
   private openImage(src: string, title: string): void {
@@ -3391,6 +3530,10 @@ struct Index {
         showToolCards: this.chatDisplayCfg().showToolCards,
         enableReasoningMarkdown: this.appearanceCfg().enableReasoningMarkdown !== false,
         enableMathLatex: this.appearanceCfg().enableMathLatex !== false,
+        chatMathFont: this.appearanceCfg().chatMathFont || 'standard',
+        useLegacyInlineCodeStyle: this.appearanceCfg().useLegacyInlineCodeStyle === true,
+        useLegacyCodeBlockStyle: this.appearanceCfg().useLegacyCodeBlockStyle === true,
+        useLegacyDetailsBlockStyle: this.appearanceCfg().useLegacyDetailsBlockStyle === true,
         codeFontSize: this.codeTextSize(),
         tintHex: this.themeTokens().tint,
         isDark: this.effectiveDark(),
@@ -3404,6 +3547,12 @@ struct Index {
         onOpenUrl: (url: string) => { this.openUrlInBrowser(url); },
         onViewImage: (url: string, alt: string) => this.openImage(url, alt || '图片'),
         onAskDraft: (draftStr: string) => { this.draft = draftStr; },
+        onCopyText: (txt: string) => { this.copyText(txt); },
+        onQuoteText: (txt: string) => {
+          const quoted = txt.trim().split('\n').map((ln: string): string => '> ' + ln).join('\n');
+          this.draft = this.draft.trim() ? this.draft.trimEnd() + '\n\n' + quoted : quoted;
+          this.toast('已引用到输入框');
+        },
         onResolveToolApproval: (choice: 'allow_once' | 'allow_all' | 'deny') => this.resolveToolApproval(choice)
       })
       if (this.liveText) {
@@ -3413,6 +3562,10 @@ struct Index {
           codeFontSize: this.codeTextSize(),
           enableMarkdown: this.appearanceCfg().enableAssistantMarkdown !== false,
           enableMathLatex: this.appearanceCfg().enableMathLatex !== false,
+          chatMathFont: this.appearanceCfg().chatMathFont || 'standard',
+          useLegacyInlineCodeStyle: this.appearanceCfg().useLegacyInlineCodeStyle === true,
+          useLegacyCodeBlockStyle: this.appearanceCfg().useLegacyCodeBlockStyle === true,
+          useLegacyDetailsBlockStyle: this.appearanceCfg().useLegacyDetailsBlockStyle === true,
           streaming: true,
           onPreviewRich: (kind: RichPreviewKind, title: string, code: string) => this.openPreview(kind, title, code),
           onOpenUrl: (url: string) => { this.openUrlInBrowser(url); },
@@ -3458,6 +3611,7 @@ struct Index {
       settingsLabel: this.uiLabels().settings,
       picking: this.picking,
       bottomInset: this.effectiveBottomInset(),
+      sidebarLayout: normalizeSidebarLayout(this.appearanceCfg().sidebarLayout),
       onCloseDrawer: () => { this.setDrawerOpen(false); },
       onSelectChat: (chatId: string) => { this.activate(chatId); },
       onSelectAssistant: (personaId: string) => { this.selectAssistant(personaId, false); },
@@ -3488,9 +3642,32 @@ struct Index {
         this.translateInitialText = '';
         this.navigateTo('translate');
       },
+      onOpenGlobalSearch: () => {
+        this.setDrawerOpen(false);
+        this.showGlobalMsgSearch = true;
+      },
       onOpenSettings: () => {
         this.refreshStorageSize().catch(() => {});
         this.navigateTo('settings');
+      },
+      onSidebarAction: (id: SidebarActionId) => {
+        if (id === 'assistants') {
+          this.navigateTo('personas');
+        } else if (id === 'creation') {
+          this.refreshMediaBatches().catch(() => {});
+          this.navigateTo('creation');
+        } else if (id === 'workspace') {
+          this.navigateTo('workspace');
+        } else if (id === 'browser') {
+          this.navigateTo('browser');
+        } else if (id === 'stats') {
+          this.refreshUsageStats().catch(() => {});
+          this.navigateTo('stats');
+        } else if (id === 'mcp') {
+          this.navigateTo('tools');
+        } else if (id === 'backup') {
+          this.navigateTo('webdav');
+        }
       }
     })
   }
@@ -3578,6 +3755,7 @@ struct Index {
         personaRegexRules: this.persona().regexRules || [],
         providerName: this.provider().name,
         providerFamily: this.provider().family,
+        providerPriceRate: this.provider().priceRate ?? 1.0,
         surfaceHex: this.themeTokens().surface,
         tintHex: this.themeTokens().tint,
         isDark: this.effectiveDark(),
@@ -3605,6 +3783,11 @@ struct Index {
         onOpenUrl: (url: string) => { this.openUrlInBrowser(url); },
         onViewImage: (url: string, alt: string) => this.openImage(url, alt || '图片'),
         onAskDraft: (draftStr: string) => { this.draft = draftStr; },
+        onQuoteText: (txt: string) => {
+          const quoted = txt.trim().split('\n').map((ln: string): string => '> ' + ln).join('\n');
+          this.draft = this.draft.trim() ? this.draft.trimEnd() + '\n\n' + quoted : quoted;
+          this.toast('已引用到输入框');
+        },
         onResolveToolApproval: (choice: 'allow_once' | 'allow_all' | 'deny') => this.resolveToolApproval(choice)
       })
     }
@@ -3628,6 +3811,7 @@ struct Index {
       chatBgHex: this.chatBgColor(),
       palette: this.themeTokens(),
       scrollUnderTitle: this.chatCanScrollUnderTitle(),
+      showWindowPinButton: this.wide && this.appearanceCfg().desktopShowWindowPinButton === true,
       onOpenDrawer: () => { this.setDrawerOpen(true); },
       onOpenModelQuickSheet: () => { this.showModelQuickSheet = true; },
       onToggleSidePanel: () => { this.setSidePanelMode(this.sidePanelMode === '' ? 'browser' : ''); },
@@ -3984,6 +4168,12 @@ struct Index {
                                 this.send();
                               }
                             })
+                            .gesture(
+                              LongPressGesture({ repeat: false })
+                                .onAction(() => {
+                                  this.copyText(sug);
+                                })
+                            )
                         }, (sug: string, si: number) => 'sug-' + si + '-' + sug)
                       }
                     }
@@ -4263,6 +4453,36 @@ struct Index {
   }
 
   @Builder
+  globalMsgSearchOverlay() {
+    ConversationSearchSheet({
+      recentSearches: this.workspace.systemSettings?.recentSearches || [],
+      onRunSearch: async (query: string, scope: ConversationSearchScope) => {
+        if (!this.store) return [];
+        return await this.store.searchConversationsIndexed(query, scope, 60);
+      },
+      onSelectHit: (hit: ConversationSearchHit) => {
+        this.showGlobalMsgSearch = false;
+        this.activate(hit.convId);
+        if (hit.msgIndex >= 0) {
+          setTimeout(() => {
+            try {
+              this.scrollView.scrollToIndex(hit.msgIndex, !this.reduceMotion, ScrollAlign.START);
+            } catch (_) {}
+          }, 140);
+        }
+      },
+      onSaveRecent: (list: string[]) => {
+        if (!this.workspace.systemSettings) this.workspace.systemSettings = defaultSystemSettings();
+        this.workspace.systemSettings.recentSearches = list;
+        this.persistAction();
+      },
+      onClose: () => {
+        this.showGlobalMsgSearch = false;
+      }
+    })
+  }
+
+  @Builder
   miniMapOverlay() {
     ChatMiniMapSheet({
       messages: this.activeChat()?.messages || [],
@@ -4521,6 +4741,7 @@ struct Index {
           lastEndpoint: this.workspace.mcpEndpoint || '',
           servers: this.workspace.mcpServers || [],
           builtinFetchEnabled: this.workspace.systemSettings?.builtinFetchEnabled !== false,
+          imageGenToolEnabled: this.workspace.systemSettings?.enableImageGenTool !== false,
           mcpManager: this.mcpManager,
           embeddedInNav: true,
           onRemember: (endpoint: string) => { this.workspace.mcpEndpoint = endpoint; this.persistAction(); },
@@ -4528,6 +4749,12 @@ struct Index {
             this.workspace.mcpServers = srvs;
             const sys = this.workspace.systemSettings || defaultSystemSettings();
             sys.builtinFetchEnabled = bFetch;
+            this.workspace.systemSettings = sys;
+            this.persistAction();
+          },
+          onToggleImageGenTool: (enabled: boolean) => {
+            const sys = this.workspace.systemSettings || defaultSystemSettings();
+            sys.enableImageGenTool = enabled;
             this.workspace.systemSettings = sys;
             this.persistAction();
           },
@@ -4797,6 +5024,7 @@ struct Index {
           providerCount: this.workspace.providers.length,
           conversationCount: this.workspace.conversations.length,
           embeddedInNav: true,
+          onOpenUrl: (url: string) => { this.openUrlInBrowser(url); },
           onClose: () => { this.navigateBack(); }
         })
       }
@@ -4942,9 +5170,14 @@ struct Index {
           defaultTranslateModelId: this.workspace.modelDefaults?.translateModelId || '',
           initialText: this.translateInitialText,
           embeddedInNav: true,
+          translationPrefs: normalizeTranslationPreferences(this.workspace.translationPrefs),
           resolveSecret: (ref: string) => readKey(ref),
           onSendToChat: (text: string) => {
             this.draft = text;
+          },
+          onSaveTranslationPrefs: (next: TranslationPreferences) => {
+            this.workspace.translationPrefs = next;
+            this.persist().catch(() => {});
           },
           onClose: () => { this.navigateBack(); }
         })
@@ -4964,9 +5197,17 @@ struct Index {
       }) {
         StatsPanel({
           usageStats: this.usageStats,
+          usageEvents: this.usageEvents,
           personas: this.workspace.personas,
+          usageCurrency: this.appearanceCfg().usageCurrency || 'CNY',
           embeddedInNav: true,
           onRefresh: () => this.refreshUsageStats(),
+          onChangeCurrency: (cur: 'USD' | 'CNY') => {
+            const next = normalizeAppearanceConfig(this.workspace.appearance);
+            next.usageCurrency = cur;
+            this.workspace.appearance = next;
+            this.persist().catch(() => {});
+          },
           onClose: () => { this.navigateBack(); }
         })
       }
@@ -4985,6 +5226,7 @@ struct Index {
           contextLogs: this.contextLogs,
           toolCandidates: this.buildToolSchemaCandidates(),
           toolOverrides: this.workspace.toolOverrides || [],
+          conversations: this.workspace.conversations,
           filesDir: this.filesDirPath,
           dbDir: this.dbDirPath,
           embeddedInNav: true,
@@ -5000,6 +5242,37 @@ struct Index {
           },
           onSaveToolOverrides: async (overrides: ToolSchemaOverride[]) => {
             this.workspace.toolOverrides = overrides;
+            await this.persist();
+          },
+          onLocateMessage: (convId: string, msgId: string) => {
+            this.activate(convId);
+            const targetConv = this.workspace.conversations.find((c: Conversation): boolean => c.id === convId);
+            const targetIdx = targetConv ? targetConv.messages.findIndex((m: ChatMessage): boolean => m.id === msgId) : -1;
+            if (targetIdx >= 0) {
+              setTimeout(() => {
+                try {
+                  this.scrollView.scrollToIndex(targetIdx, !this.reduceMotion, ScrollAlign.START);
+                } catch (_) {}
+              }, 140);
+            }
+          },
+          onRemoveMediaAttachment: async (entry: StoredMediaEntry) => {
+            const matchFile = (att?: Attachment): boolean =>
+              Boolean(att && (att.filePath === entry.filePath || (att.filePath && att.filePath.endsWith('/' + entry.fileName))));
+            for (let ci = 0; ci < this.workspace.conversations.length; ci++) {
+              const conv = this.workspace.conversations[ci];
+              for (let mi = 0; mi < conv.messages.length; mi++) {
+                const msg = conv.messages[mi];
+                if (matchFile(msg.attachment)) msg.attachment = undefined;
+                if (msg.attachments) {
+                  msg.attachments = msg.attachments.filter((a: Attachment): boolean => !matchFile(a));
+                }
+                if (msg.generatedImages) {
+                  msg.generatedImages = msg.generatedImages.filter((a: Attachment): boolean => !matchFile(a));
+                }
+              }
+            }
+            this.workspace.conversations = this.workspace.conversations.slice();
             await this.persist();
           },
           onClose: () => { this.navigateBack(); }
@@ -5064,6 +5337,9 @@ struct Index {
           onOpenHtmlPreview: (title: string, html: string) => {
             this.openPreview('html', title, html);
           },
+          onOpenWorkspacePreview: (wsRoot: string, relPath: string) => {
+            this.openWorkspaceFilePreview(wsRoot, relPath).catch(() => {});
+          },
           onClose: () => { this.navigateBack(); }
         })
       }
@@ -5123,6 +5399,62 @@ struct Index {
           onClose: () => { this.navigateBack(); }
         })
       }
+    } else if (name === 'creation') {
+      KelivoNavRouteShell({
+        titleText: 'AI 创作',
+        canvasColor: this.themeTokens().canvas,
+        scrollUnderTitle: true,
+        onBack: () => { this.navigateBack(); },
+        onRouteShown: () => {
+          this.syncActiveRouteFromStack();
+          this.refreshMediaBatches().catch(() => {});
+        },
+        onRouteHidden: () => { this.syncActiveRouteFromStack(); },
+        onDismissOverlay: () => this.dismissTopOverlay()
+      }) {
+        MediaCreationPanel({
+          providers: this.workspace.providers,
+          modelDefaults: this.workspace.modelDefaults,
+          topics: this.workspace.mediaTopics || defaultMediaTopics(),
+          batches: this.mediaBatches,
+          filesDir: this.filesDirPath,
+          immersiveLightEnabled: this.immersiveLightOn(),
+          embeddedInNav: true,
+          onSaveTopics: (topics: MediaTopic[]) => {
+            this.workspace.mediaTopics = topics;
+            this.persistAction();
+          },
+          onSaveBatch: (batch: MediaBatchRecord) => {
+            const existingIdx = this.mediaBatches.findIndex((b: MediaBatchRecord): boolean => b.id === batch.id);
+            if (existingIdx >= 0) {
+              const next = this.mediaBatches.slice();
+              next[existingIdx] = batch;
+              this.mediaBatches = next;
+            } else {
+              this.mediaBatches = [batch, ...this.mediaBatches];
+            }
+            this.store?.saveMediaBatch(batch).catch(() => {});
+          },
+          onDeleteBatch: (id: string) => {
+            this.mediaBatches = this.mediaBatches.filter((b: MediaBatchRecord): boolean => b.id !== id);
+            this.store?.deleteMediaBatch(id).catch(() => {});
+          },
+          onDeleteTopic: (topicId: string) => {
+            this.mediaBatches = this.mediaBatches.filter((b: MediaBatchRecord): boolean => b.topicId !== topicId);
+            this.store?.deleteMediaBatchesByTopic(topicId).catch(() => {});
+          },
+          onOpenImage: (src: string, title: string) => {
+            SystemMotion.springAnimate(this.getUIContext(), this.reduceMotion, () => {
+              this.imageViewerSrc = src;
+              this.imageViewerTitle = title;
+            });
+          },
+          onToast: (msg: string) => {
+            this.toast(msg);
+          },
+          onClose: () => { this.navigateBack(); }
+        })
+      }
     }
   }
 
@@ -5139,7 +5471,39 @@ struct Index {
                 } else { LoadingProgress().width(32).height(32) }
               }.width('100%').height('100%').justifyContent(FlexAlign.Center)
             } else {
-              if (this.wide) { this.sidebarBody(false) }
+              if (this.wide) {
+                DesktopNavRail({
+                  activeDestination: this.activeRoute,
+                  sidebarCollapsed: this.sidebarCollapsed,
+                  showWindowPinButton: this.appearanceCfg().desktopShowWindowPinButton === true,
+                  onSelectDestination: (dest: DesktopRailDestination) => {
+                    if (dest === 'chat') {
+                      this.navigateTo('chat');
+                    } else if (dest === 'stats') {
+                      this.refreshUsageStats().catch(() => {});
+                      this.navigateTo('stats');
+                    } else if (dest === 'creation') {
+                      this.refreshMediaBatches().catch(() => {});
+                      this.navigateTo('creation');
+                    } else {
+                      this.navigateTo(dest);
+                    }
+                  },
+                  onToggleSidebar: () => {
+                    SystemMotion.quickAnimate(this.getUIContext(), this.reduceMotion, () => {
+                      this.sidebarCollapsed = !this.sidebarCollapsed;
+                    });
+                  },
+                  onOpenSettings: () => {
+                    this.refreshStorageSize().catch(() => {});
+                    this.navigateTo('settings');
+                  },
+                  onWindowPinChanged: (pinned: boolean) => {
+                    this.toast(pinned ? '已置顶窗口' : '已取消窗口置顶');
+                  }
+                })
+              }
+              if (this.wide && !this.sidebarCollapsed) { this.sidebarBody(false) }
               this.chatPane()
               if (this.wideSide && this.sidePanelMode !== '' && this.activeRoute === 'chat') {
                 ChatWideSidePanel({
@@ -5164,6 +5528,9 @@ struct Index {
                   },
                   onOpenHtmlPreview: (title: string, html: string) => {
                     this.openPreview('html', title, html);
+                  },
+                  onOpenWorkspacePreview: (wsRoot: string, relPath: string) => {
+                    this.openWorkspaceFilePreview(wsRoot, relPath).catch(() => {});
                   },
                   onSaveBookmarks: async (list: BrowserBookmark[]) => {
                     this.workspace.browserBookmarks = list;
@@ -5220,6 +5587,17 @@ struct Index {
             previewKind: this.previewKind,
             previewTitle: this.previewTitle,
             sourceCode: this.previewCode,
+            mathFont: this.appearanceCfg().chatMathFont || 'standard',
+            canEditSource: this.previewEditable,
+            onSaveEditedSource: async (nextCode: string) => {
+              if (!this.previewEditable || !this.previewSnapshot || !this.previewWsRoot) {
+                return;
+              }
+              const updated = await saveWorkspaceTextSnapshot(this.previewWsRoot, this.previewSnapshot, nextCode);
+              this.previewSnapshot = updated;
+              this.previewCode = updated.content;
+              this.toast('已保存工作区文件');
+            },
             onClose: () => {
               SystemMotion.springAnimate(this.getUIContext(), this.reduceMotion, () => {
                 this.previewVisible = false;
@@ -5329,6 +5707,19 @@ struct Index {
             this.immersiveLightOn(),
             this.themeTokens().surface,
             () => { this.showMessageActionSheet = false; }
+          )
+        )
+
+      Column()
+        .width(0)
+        .height(0)
+        .bindSheet(
+          $$this.showGlobalMsgSearch,
+          this.globalMsgSearchOverlay(),
+          ImmersiveMaterialStyle.chatListSheetOptions(
+            this.immersiveLightOn(),
+            this.themeTokens().surface,
+            () => { this.showGlobalMsgSearch = false; }
           )
         )
     }

@@ -1,3 +1,30 @@
+import {
+  MediaTopic,
+  defaultMediaTopics
+} from './MediaCreationModels';
+import {
+  SidebarLayoutConfig,
+  defaultSidebarLayout,
+  normalizeSidebarLayout
+} from './SidebarLayout';
+import {
+  TranslationLanguageOption,
+  TranslationPreferences,
+  defaultTranslationPreferences,
+  normalizeTranslationPreferences
+} from './TranslationLanguages';
+export {
+  MediaTopic,
+  defaultMediaTopics,
+  SidebarLayoutConfig,
+  defaultSidebarLayout,
+  normalizeSidebarLayout,
+  TranslationLanguageOption,
+  TranslationPreferences,
+  defaultTranslationPreferences,
+  normalizeTranslationPreferences
+};
+
 export type ApiFamily = 'openai' | 'openai-responses' | 'anthropic' | 'gemini' | 'vertex';
 
 export type KeyRotationStrategy = 'round_robin' | 'priority' | 'least_used' | 'random';
@@ -47,6 +74,7 @@ export interface ModelSpec {
   tools: boolean;
   reasoning: boolean;
   imageGen: boolean;
+  mediaMode?: 'image' | 'video';
   structuredOutput?: boolean;
   contextWindow: number;
   maxOutputTokens: number;
@@ -142,6 +170,12 @@ export interface ModelDefaults {
   ocrModelId: string;
   memoryProviderId: string;
   memoryModelId: string;
+  imageProviderId?: string;
+  imageModelId?: string;
+  videoProviderId?: string;
+  videoModelId?: string;
+  promptEnhanceProviderId?: string;
+  promptEnhanceModelId?: string;
 }
 
 export interface Provider {
@@ -162,7 +196,10 @@ export interface Provider {
   promptCaching?: boolean;
   sendConversationCacheKey?: boolean;
   balanceUrl?: string;
+  balanceResultPath?: string;
   lastBalance?: string;
+  priceRate?: number;
+  currency?: 'USD' | 'CNY';
   builtinSearch?: boolean;
   builtinUrlContext?: boolean;
   builtinCodeExec?: boolean;
@@ -276,6 +313,8 @@ export interface TokenUsage {
   cachedTokens: number;
   totalTokens: number;
   durationMs: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
 }
 
 export interface ToolCallRecord {
@@ -298,9 +337,15 @@ export interface MessageVersion {
   id: string;
   text: string;
   reasoning: string;
+  reasoningSignature?: string;
   model: string;
   createdAt: number;
   usage?: TokenUsage;
+  finishUsage?: TokenUsage;
+  requestCount?: number;
+  firstResponseMs?: number;
+  firstTokenMs?: number;
+  providerId?: string;
   reasoningDurationMs?: number;
   toolCalls?: ToolCallRecord[];
   generatedImages?: Attachment[];
@@ -315,10 +360,16 @@ export interface ChatMessage {
   model: string;
   attachment?: Attachment;
   reasoning?: string;
+  reasoningSignature?: string;
   sources?: SearchHit[];
   attachments?: Attachment[];
   createdAt?: number;
   usage?: TokenUsage;
+  finishUsage?: TokenUsage;
+  requestCount?: number;
+  firstResponseMs?: number;
+  firstTokenMs?: number;
+  providerId?: string;
   reasoningDurationMs?: number;
   toolCalls?: ToolCallRecord[];
   generatedImages?: Attachment[];
@@ -366,7 +417,7 @@ export interface McpServerConfig {
   autoApproveTools: string[];
 }
 
-export type TtsEngineKind = 'system' | 'openai' | 'gemini' | 'azure' | 'elevenlabs' | 'minimax' | 'qwen' | 'groq' | 'xai' | 'mimo' | 'stepfun' | 'fishaudio';
+export type TtsEngineKind = 'system' | 'openai' | 'openai_realtime' | 'gemini' | 'azure' | 'elevenlabs' | 'minimax' | 'qwen' | 'groq' | 'xai' | 'mimo' | 'stepfun' | 'fishaudio';
 
 export type AsrEngineKind = 'system' | 'openai' | 'groq' | 'dashscope' | 'volcengine' | 'mimo' | 'stepfun';
 
@@ -379,6 +430,7 @@ export interface TtsConfig {
   speed: number;
   language: string;
   region?: string;
+  instruction?: string;
 }
 
 export interface AsrConfig {
@@ -608,6 +660,17 @@ export interface AppearanceConfig {
   autoFollowBottom?: boolean;
   insertSuggestionOnly?: boolean;
   enterToSend?: boolean;
+  chatMathFont?: 'standard' | 'stixTwo';
+  useLegacyInlineCodeStyle?: boolean;
+  useLegacyCodeBlockStyle?: boolean;
+  useLegacyDetailsBlockStyle?: boolean;
+  textAttachmentLimitMiB?: number;
+  desktopShowWindowPinButton?: boolean;
+  tokenFooterPlacement?: 'hoverOnly' | 'bottom' | 'inline';
+  tokenFooterItems?: string[];
+  showTotalTokens?: boolean;
+  usageCurrency?: 'USD' | 'CNY';
+  sidebarLayout?: SidebarLayoutConfig;
 }
 
 export interface BackupScopeConfig {
@@ -694,6 +757,9 @@ export interface SystemSettings {
   defaultToolPermission: ToolPermissionMode;
   enabledDeviceTools: string[];
   searchEnabled?: boolean;
+  seededPresetsV138?: boolean;
+  recentSearches?: string[];
+  enableImageGenTool?: boolean;
 }
 
 export interface RequestLogEntry {
@@ -769,6 +835,8 @@ export interface Workspace {
   browserBookmarks?: BrowserBookmark[];
   appearance?: AppearanceConfig;
   systemSettings?: SystemSettings;
+  translationPrefs?: TranslationPreferences;
+  mediaTopics?: MediaTopic[];
   toolOverrides?: ToolSchemaOverride[];
   snapshots?: LocalSnapshotMeta[];
   userName?: string;
@@ -779,16 +847,19 @@ export function defaultModelSpec(id: string): ModelSpec {
   const lower = id.toLowerCase();
   const isVision = /(gpt-4o|gpt-4\.1|gpt-5|gpt-6|claude-3|claude-4|claude-5|claude-sonnet|claude-opus|claude-haiku|gemini|qwen-vl|qwen2\.5-vl|qwen3-vl|glm-4v|glm-4\.5v|grok-2-vision|grok-3|grok-4|vision|vl)/i.test(lower);
   const isReason = /(o1|o3|o4|r1|reasoner|thinking|gpt-5|gpt-6|deepseek-(?:v4|flash|chat)|gpt-oss|grok-3-mini|kimi-k2[.-][5-8]|kimi-k3|kimi-for-coding|glm-4[.-][567]|doubao.*(?:thinking|seed)|intern-s1|claude-(?:mythos|fable)|claude-3-7|claude-(?:sonnet|opus|haiku)-[45]|claude-4|claude-5|gemini-2\.5|gemini-3|gemini-4|qwen3|qwq|glm-z1|glm-5|omen)/i.test(lower);
-  const isImageGen = /(dall-e|gpt-image|imagen|flux|stable-diffusion|image-generation|gemini-2\.0-flash-exp-image|gemini-2\.5-flash-image)/i.test(lower);
-  const isTools = !/(reasoner|r1|image|tts|whisper|embedding)/i.test(lower);
+  const isVideoModel = /(^|\/)(sora-|veo-|cogvideo|kling|minimax-h3|happyhorse-|wan[23]\.|seedance)|-t2v(?:-|$)|-i2v(?:-|$)|kf2v/i.test(lower);
+  const isImageGen = !isVideoModel && /(gpt-image|chatgpt-image|dall-e|imagen-|flux|seedream|seededit|qwen-image|wan2\.6-image|wan2\.7-image|wan2\.6-t2i|wanx|kolors|glm-image|stable-diffusion|image-generation|gemini-2\.0-flash-exp-image|gemini-2\.5-flash-image|-image(?:$|-))/i.test(lower);
+  const isTools = !isVideoModel && !isImageGen && !/(reasoner|r1|tts|whisper|embedding)/i.test(lower);
   return {
     id,
     displayName: id,
     groupName: '',
+    modelType: isImageGen ? 'image' : undefined,
     vision: isVision,
     tools: isTools,
     reasoning: isReason,
     imageGen: isImageGen,
+    mediaMode: isVideoModel ? 'video' : (isImageGen ? 'image' : undefined),
     contextWindow: 128000,
     maxOutputTokens: 8192,
     enabled: true
@@ -847,8 +918,39 @@ export function planClientId(p: Provider): string {
   return p.oauth?.kind === 'chatgpt' && p.id.startsWith(CHATGPT_PLAN_PREFIX) ? p.id.slice(CHATGPT_PLAN_PREFIX.length) : '';
 }
 
+const SEAN_AI_TRIAL_PAYLOAD: number[] = [
+  24, 14, 65, 36, 33, 23, 62, 31, 31, 63, 50, 9, 92, 8, 40, 30, 24, 3,
+  32, 20, 89, 34, 21, 27, 4, 41, 45, 15, 78, 38, 40, 40, 93, 43, 58, 9,
+  40, 82, 47, 81, 70, 14, 14, 39, 57, 6, 37, 1, 29, 6, 27
+];
+const BUILTIN_KEY_MASK = 'kelivo';
+
+export function isSeanAiTrialEligible(p: Provider): boolean {
+  if (p.family !== 'openai') return false;
+  if (p.id !== 'sean-ai' && p.id !== 'Sean AI' && p.name !== 'Sean AI') return false;
+  return /^https:\/\/speed\.toter\.me(?::443)?\/v1\/?$/i.test((p.baseUrl || '').trim());
+}
+
+export function resolveEffectiveApiKey(provider: Provider, rawKey: string): string {
+  if (rawKey && rawKey.trim().length > 0) {
+    return rawKey;
+  }
+  if (!isSeanAiTrialEligible(provider)) {
+    return rawKey;
+  }
+  let out = '';
+  for (let i = 0; i < SEAN_AI_TRIAL_PAYLOAD.length; i++) {
+    const code = SEAN_AI_TRIAL_PAYLOAD[i] ^ BUILTIN_KEY_MASK.charCodeAt(i % BUILTIN_KEY_MASK.length);
+    out += String.fromCharCode(code);
+  }
+  return out;
+}
+
 export function isProviderConfigured(p: Provider): boolean {
   if (p.secretRef || p.oauth || (p.apiKeys && p.apiKeys.length > 0)) {
+    return true;
+  }
+  if (isSeanAiTrialEligible(p)) {
     return true;
   }
   if (isLocalOrCustomHost(p.baseUrl)) {
@@ -931,7 +1033,18 @@ export function defaultAppearance(): AppearanceConfig {
     enableMathLatex: true,
     autoFollowBottom: true,
     insertSuggestionOnly: false,
-    enterToSend: false
+    enterToSend: false,
+    chatMathFont: 'standard',
+    useLegacyInlineCodeStyle: false,
+    useLegacyCodeBlockStyle: false,
+    useLegacyDetailsBlockStyle: false,
+    textAttachmentLimitMiB: 32,
+    desktopShowWindowPinButton: false,
+    tokenFooterPlacement: 'bottom',
+    tokenFooterItems: ['model', 'total', 'speed'],
+    showTotalTokens: true,
+    usageCurrency: 'CNY',
+    sidebarLayout: defaultSidebarLayout()
   };
 }
 
@@ -985,7 +1098,24 @@ export function normalizeAppearanceConfig(raw?: AppearanceConfig): AppearanceCon
     enableMathLatex: raw.enableMathLatex !== false,
     autoFollowBottom: raw.autoFollowBottom !== false,
     insertSuggestionOnly: raw.insertSuggestionOnly === true,
-    enterToSend: raw.enterToSend === true
+    enterToSend: raw.enterToSend === true,
+    chatMathFont: raw.chatMathFont === 'stixTwo' ? 'stixTwo' : 'standard',
+    useLegacyInlineCodeStyle: raw.useLegacyInlineCodeStyle === true,
+    useLegacyCodeBlockStyle: raw.useLegacyCodeBlockStyle === true,
+    useLegacyDetailsBlockStyle: raw.useLegacyDetailsBlockStyle === true,
+    textAttachmentLimitMiB: typeof raw.textAttachmentLimitMiB === 'number'
+      ? Math.max(1, Math.min(256, Math.round(raw.textAttachmentLimitMiB)))
+      : 32,
+    desktopShowWindowPinButton: raw.desktopShowWindowPinButton === true,
+    tokenFooterPlacement: (raw.tokenFooterPlacement === 'hoverOnly' || raw.tokenFooterPlacement === 'inline' || raw.tokenFooterPlacement === 'bottom')
+      ? raw.tokenFooterPlacement
+      : 'bottom',
+    tokenFooterItems: Array.isArray(raw.tokenFooterItems) && raw.tokenFooterItems.length > 0
+      ? raw.tokenFooterItems.slice()
+      : ['model', 'total', 'speed'],
+    showTotalTokens: raw.showTotalTokens !== false,
+    usageCurrency: raw.usageCurrency === 'USD' ? 'USD' : 'CNY',
+    sidebarLayout: normalizeSidebarLayout(raw.sidebarLayout)
   };
 }
 
@@ -1122,7 +1252,8 @@ export function defaultSystemSettings(): SystemSettings {
     maxToolSteps: 10,
     defaultToolPermission: 'ask',
     enabledDeviceTools: [],
-    searchEnabled: false
+    searchEnabled: false,
+    enableImageGenTool: true
   };
 }
 
@@ -1425,6 +1556,34 @@ export function openCodeGoPreset(id: string): Provider {
   return preset(id, 'OpenCode Go', 'openai', OPEN_CODE_GO_API + '/openai/v1', 'kimi-k3');
 }
 
+export function seanAiPreset(): Provider {
+  const rumengSpec = defaultModelSpec('入梦 Flash');
+  rumengSpec.vision = true;
+  rumengSpec.tools = true;
+  rumengSpec.reasoning = true;
+  const p = preset('sean-ai', 'Sean AI', 'openai', 'https://speed.toter.me/v1', 'deepseek-v4.1-flash');
+  p.models = [
+    defaultModelSpec('deepseek-v4.1-flash'),
+    defaultModelSpec('deepseek-v4-pro'),
+    defaultModelSpec('gemini-3.1-pro'),
+    rumengSpec
+  ];
+  p.enabled = true;
+  return p;
+}
+
+export function mumuApiPreset(): Provider {
+  const p = preset('mumu-api', 'Mumu API', 'openai', 'https://api.mutoken.top/v1', '');
+  p.enabled = false;
+  return p;
+}
+
+export function xinyunPreset(): Provider {
+  const p = preset('xinyun', '芯云', 'openai', 'https://xinyuntoken.com/v1', '');
+  p.enabled = false;
+  return p;
+}
+
 export const OPENCODE_GO_OAUTH_PREFIX = 'opencode-go-oauth-';
 export const OPENCODE_GO_CONSOLE_ORIGIN = 'https://opencode.ai';
 export const OPENCODE_GO_CONSOLE_URL = 'https://opencode.ai/console';
@@ -1445,9 +1604,12 @@ export function initialWorkspace(): Workspace {
       preset('claude', 'Anthropic', 'anthropic', 'https://api.anthropic.com/v1', ''),
       preset('siliconflow', '硅基流动', 'openai', 'https://api.siliconflow.cn/v1', ''),
       preset('openrouter', 'OpenRouter', 'openai', 'https://openrouter.ai/api/v1', ''),
+      seanAiPreset(),
       openCodeGoPreset('opencode-go'),
       preset('qwen', '阿里云百炼', 'openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1', ''),
       preset('zhipu', '智谱 GLM', 'openai', 'https://open.bigmodel.cn/api/paas/v4', ''),
+      mumuApiPreset(),
+      xinyunPreset(),
       preset('xai', 'xAI Grok', 'openai', 'https://api.x.ai/v1', ''),
       preset('volcengine', '火山引擎 Ark', 'openai', 'https://ark.cn-beijing.volces.com/api/v3', ''),
       preset('ollama', 'Ollama 本地', 'openai', 'http://127.0.0.1:11434/v1', '')
@@ -1689,6 +1851,7 @@ export function cloneModelSpec(spec: ModelSpec): ModelSpec {
     tools: spec.tools,
     reasoning: spec.reasoning,
     imageGen: spec.imageGen,
+    mediaMode: spec.mediaMode,
     structuredOutput: spec.structuredOutput,
     contextWindow: spec.contextWindow,
     maxOutputTokens: spec.maxOutputTokens,
@@ -1749,7 +1912,10 @@ export function cloneProvider(p: Provider): Provider {
     promptCaching: p.promptCaching,
     sendConversationCacheKey: p.sendConversationCacheKey,
     balanceUrl: p.balanceUrl,
+    balanceResultPath: p.balanceResultPath,
     lastBalance: p.lastBalance,
+    priceRate: p.priceRate,
+    currency: p.currency,
     builtinSearch: p.builtinSearch,
     builtinUrlContext: p.builtinUrlContext,
     builtinCodeExec: p.builtinCodeExec,
@@ -1757,4 +1923,94 @@ export function cloneProvider(p: Provider): Provider {
     oauth: p.oauth,
     enabled: p.enabled !== false
   };
+}
+
+export function deepCloneAttachment(att: Attachment): Attachment {
+  return {
+    name: att.name,
+    mime: att.mime,
+    data: att.data,
+    id: att.id,
+    filePath: att.filePath,
+    sizeBytes: att.sizeBytes,
+    kind: att.kind
+  };
+}
+
+function deepCloneTokenUsage(u: TokenUsage): TokenUsage {
+  return {
+    promptTokens: u.promptTokens,
+    completionTokens: u.completionTokens,
+    cachedTokens: u.cachedTokens,
+    totalTokens: u.totalTokens,
+    durationMs: u.durationMs,
+    cacheWriteTokens: u.cacheWriteTokens,
+    reasoningTokens: u.reasoningTokens
+  };
+}
+
+export function deepCloneMessage(msg: ChatMessage): ChatMessage {
+  return {
+    id: msg.id,
+    role: msg.role,
+    text: msg.text,
+    model: msg.model,
+    attachment: msg.attachment ? deepCloneAttachment(msg.attachment) : undefined,
+    reasoning: msg.reasoning,
+    reasoningSignature: msg.reasoningSignature,
+    sources: msg.sources ? msg.sources.map((s: SearchHit): SearchHit => ({ title: s.title, url: s.url, excerpt: s.excerpt })) : undefined,
+    attachments: msg.attachments ? msg.attachments.map(deepCloneAttachment) : undefined,
+    createdAt: msg.createdAt,
+    usage: msg.usage ? deepCloneTokenUsage(msg.usage) : undefined,
+    finishUsage: msg.finishUsage ? deepCloneTokenUsage(msg.finishUsage) : undefined,
+    requestCount: msg.requestCount,
+    firstResponseMs: msg.firstResponseMs,
+    firstTokenMs: msg.firstTokenMs,
+    providerId: msg.providerId,
+    reasoningDurationMs: msg.reasoningDurationMs,
+    toolCalls: msg.toolCalls ? msg.toolCalls.map((tc: ToolCallRecord): ToolCallRecord => ({
+      id: tc.id,
+      name: tc.name,
+      argsJson: tc.argsJson,
+      status: tc.status,
+      resultText: tc.resultText,
+      diffText: tc.diffText,
+      imageAttachments: tc.imageAttachments ? tc.imageAttachments.map(deepCloneAttachment) : undefined,
+      durationMs: tc.durationMs
+    })) : undefined,
+    generatedImages: msg.generatedImages ? msg.generatedImages.map(deepCloneAttachment) : undefined,
+    quote: msg.quote ? { messageId: msg.quote.messageId, excerpt: msg.quote.excerpt } : undefined,
+    translation: msg.translation,
+    versions: msg.versions ? msg.versions.map((v: MessageVersion): MessageVersion => ({
+      id: v.id,
+      text: v.text,
+      reasoning: v.reasoning,
+      reasoningSignature: v.reasoningSignature,
+      model: v.model,
+      createdAt: v.createdAt,
+      usage: v.usage ? deepCloneTokenUsage(v.usage) : undefined,
+      finishUsage: v.finishUsage ? deepCloneTokenUsage(v.finishUsage) : undefined,
+      requestCount: v.requestCount,
+      firstResponseMs: v.firstResponseMs,
+      firstTokenMs: v.firstTokenMs,
+      providerId: v.providerId,
+      reasoningDurationMs: v.reasoningDurationMs,
+      toolCalls: v.toolCalls ? v.toolCalls.map((tc: ToolCallRecord): ToolCallRecord => ({
+        id: tc.id, name: tc.name, argsJson: tc.argsJson, status: tc.status, resultText: tc.resultText,
+        diffText: tc.diffText, imageAttachments: tc.imageAttachments ? tc.imageAttachments.map(deepCloneAttachment) : undefined,
+        durationMs: tc.durationMs
+      })) : undefined,
+      generatedImages: v.generatedImages ? v.generatedImages.map(deepCloneAttachment) : undefined,
+      sources: v.sources ? v.sources.map((s: SearchHit): SearchHit => ({ title: s.title, url: s.url, excerpt: s.excerpt })) : undefined,
+      translation: v.translation
+    })) : undefined,
+    activeVersion: msg.activeVersion,
+    isSummary: msg.isSummary,
+    compressedCount: msg.compressedCount,
+    compressionSnapshot: msg.compressionSnapshot ? deepCloneMessages(msg.compressionSnapshot) : undefined
+  };
+}
+
+export function deepCloneMessages(list: ChatMessage[]): ChatMessage[] {
+  return list.map(deepCloneMessage);
 }

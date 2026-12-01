@@ -22,6 +22,17 @@ import {
   parseCustomThemeJson
 } from '../core/ThemeManager';
 import { KelivoAvatarBadge, KelivoPageHeader, KelivoSectionHeader, KelivoSwitchRow } from './KelivoChrome';
+import { TokenUsageSettingsCard } from './TokenUsageViews';
+import {
+  ALL_SIDEBAR_ACTIONS,
+  SidebarActionId,
+  SidebarLayoutConfig,
+  moveSidebarItem,
+  normalizeSidebarLayout,
+  sidebarActionLabel,
+  toggleSidebarItemHidden,
+  toggleSidebarItemZone
+} from '../core/SidebarLayout';
 
 @Component
 export struct AppearancePanel {
@@ -94,7 +105,18 @@ export struct AppearancePanel {
       enableMathLatex: this.cfg.enableMathLatex !== false,
       autoFollowBottom: this.cfg.autoFollowBottom !== false,
       insertSuggestionOnly: this.cfg.insertSuggestionOnly !== false,
-      enterToSend: this.cfg.enterToSend === true
+      enterToSend: this.cfg.enterToSend === true,
+      chatMathFont: this.cfg.chatMathFont === 'stixTwo' ? 'stixTwo' : 'standard',
+      useLegacyInlineCodeStyle: this.cfg.useLegacyInlineCodeStyle === true,
+      useLegacyCodeBlockStyle: this.cfg.useLegacyCodeBlockStyle === true,
+      useLegacyDetailsBlockStyle: this.cfg.useLegacyDetailsBlockStyle === true,
+      textAttachmentLimitMiB: this.cfg.textAttachmentLimitMiB ?? 32,
+      desktopShowWindowPinButton: this.cfg.desktopShowWindowPinButton === true,
+      tokenFooterPlacement: this.cfg.tokenFooterPlacement || 'bottom',
+      tokenFooterItems: this.cfg.tokenFooterItems ? this.cfg.tokenFooterItems.slice() : ['model', 'total', 'speed'],
+      showTotalTokens: this.cfg.showTotalTokens !== false,
+      usageCurrency: this.cfg.usageCurrency === 'USD' ? 'USD' : 'CNY',
+      sidebarLayout: normalizeSidebarLayout(this.cfg.sidebarLayout)
     };
   }
 
@@ -365,6 +387,80 @@ export struct AppearancePanel {
             await this.commitAppearance(next);
           }
         })
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text('数学公式字体')
+              .fontSize(14)
+              .fontColor($r('app.color.ink'))
+            Text('可切换 STIX Two Math 学术衬线公式字体')
+              .fontSize(11)
+              .fontColor($r('app.color.muted'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Row({ space: 6 }) {
+            Button('标准')
+              .type(ButtonType.Normal)
+              .height(28)
+              .fontSize(11)
+              .borderRadius(8)
+              .fontColor((this.cfg.chatMathFont || 'standard') === 'standard' ? $r('app.color.on_accent') : $r('app.color.ink'))
+              .backgroundColor((this.cfg.chatMathFont || 'standard') === 'standard' ? $r('app.color.accent') : $r('app.color.panel'))
+              .onClick(async () => {
+                const next = this.cloneCfg();
+                next.chatMathFont = 'standard';
+                await this.commitAppearance(next);
+              })
+            Button('STIX Two')
+              .type(ButtonType.Normal)
+              .height(28)
+              .fontSize(11)
+              .borderRadius(8)
+              .fontColor(this.cfg.chatMathFont === 'stixTwo' ? $r('app.color.on_accent') : $r('app.color.ink'))
+              .backgroundColor(this.cfg.chatMathFont === 'stixTwo' ? $r('app.color.accent') : $r('app.color.panel'))
+              .onClick(async () => {
+                const next = this.cloneCfg();
+                next.chatMathFont = 'stixTwo';
+                await this.commitAppearance(next);
+              })
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 14, top: 10, bottom: 10 })
+        Divider().strokeWidth(0.5).color($r('app.color.line')).margin({ left: 16, right: 16 })
+        KelivoSwitchRow({
+          rowTitle: '旧版行内代码样式',
+          desc: '恢复传统等宽纯色行内代码外观',
+          isOn: this.cfg.useLegacyInlineCodeStyle === true,
+          showDivider: true,
+          onToggle: async (v: boolean) => {
+            const next = this.cloneCfg();
+            next.useLegacyInlineCodeStyle = v;
+            await this.commitAppearance(next);
+          }
+        })
+        KelivoSwitchRow({
+          rowTitle: '旧版代码块样式',
+          desc: '以紧凑左边框代码卡片替代新版圆角面板',
+          isOn: this.cfg.useLegacyCodeBlockStyle === true,
+          showDivider: true,
+          onToggle: async (v: boolean) => {
+            const next = this.cloneCfg();
+            next.useLegacyCodeBlockStyle = v;
+            await this.commitAppearance(next);
+          }
+        })
+        KelivoSwitchRow({
+          rowTitle: '旧版 <details> 折叠块样式',
+          desc: '以简约左侧引导线样式渲染 HTML 折叠块',
+          isOn: this.cfg.useLegacyDetailsBlockStyle === true,
+          showDivider: true,
+          onToggle: async (v: boolean) => {
+            const next = this.cloneCfg();
+            next.useLegacyDetailsBlockStyle = v;
+            await this.commitAppearance(next);
+          }
+        })
 
         Row({ space: 10 }) {
           Column({ space: 2 }) {
@@ -456,6 +552,65 @@ export struct AppearancePanel {
             await this.commitAppearance(next);
           }
         })
+        KelivoSwitchRow({
+          rowTitle: '桌面/2in1 显示窗口置顶按钮',
+          desc: '在桌面宽屏标题栏显示置顶窗口开关（需 2in1 自由窗口支持）',
+          isOn: this.cfg.desktopShowWindowPinButton === true,
+          showDivider: true,
+          onToggle: async (v: boolean) => {
+            const next = this.cloneCfg();
+            next.desktopShowWindowPinButton = v;
+            await this.commitAppearance(next);
+          }
+        })
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text('文本附件大小上限 (MiB)')
+              .fontSize(14)
+              .fontColor($r('app.color.ink'))
+            Text(`当前允许导入最大 ${this.cfg.textAttachmentLimitMiB ?? 32} MiB 文本文件`)
+              .fontSize(11)
+              .fontColor($r('app.color.muted'))
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Row({ space: 6 }) {
+            Button('−')
+              .type(ButtonType.Normal)
+              .width(30)
+              .height(30)
+              .padding(0)
+              .borderRadius(8)
+              .backgroundColor($r('app.color.panel'))
+              .fontColor($r('app.color.ink'))
+              .onClick(async () => {
+                const next = this.cloneCfg();
+                next.textAttachmentLimitMiB = Math.max(4, (next.textAttachmentLimitMiB ?? 32) - 8);
+                await this.commitAppearance(next);
+              })
+            Text(`${this.cfg.textAttachmentLimitMiB ?? 32}`)
+              .fontSize(12)
+              .fontColor($r('app.color.ink'))
+              .width(36)
+              .textAlign(TextAlign.Center)
+            Button('+')
+              .type(ButtonType.Normal)
+              .width(30)
+              .height(30)
+              .padding(0)
+              .borderRadius(8)
+              .backgroundColor($r('app.color.panel'))
+              .fontColor($r('app.color.ink'))
+              .onClick(async () => {
+                const next = this.cloneCfg();
+                next.textAttachmentLimitMiB = Math.min(256, (next.textAttachmentLimitMiB ?? 32) + 8);
+                await this.commitAppearance(next);
+              })
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 14, top: 10, bottom: 10 })
+        Divider().strokeWidth(0.5).color($r('app.color.line')).margin({ left: 16, right: 16 })
         KelivoSwitchRow({
           rowTitle: 'AI 自动命名对话',
           desc: '首轮回答完成后自动归纳生成简短会话标题',
@@ -1123,6 +1278,83 @@ export struct AppearancePanel {
         })
       }
       .width('100%')
+      .borderRadius(16)
+      .backgroundColor($r('app.color.surface'))
+
+      TokenUsageSettingsCard({
+        appearance: this.cfg,
+        onCommitAppearance: async (next: AppearanceConfig) => {
+          await this.commitAppearance(next);
+        }
+      })
+
+      KelivoSectionHeader({ titleText: '自定义侧栏动作布局', topSpacing: 12 })
+      Column({ space: 6 }) {
+        Text('可调整每个快捷入口所在分区（顶部芯片栏 / 底部图标栏）、排列顺序或显示状态')
+          .fontSize(11)
+          .fontColor($r('app.color.muted'))
+          .width('100%')
+          .padding({ bottom: 4 })
+
+        ForEach([
+          ...normalizeSidebarLayout(this.cfg.sidebarLayout).topItems,
+          ...normalizeSidebarLayout(this.cfg.sidebarLayout).bottomItems
+        ], (actId: SidebarActionId) => {
+          Row({ space: 6 }) {
+            Text(sidebarActionLabel(actId))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.ink'))
+              .layoutWeight(1)
+            Button(normalizeSidebarLayout(this.cfg.sidebarLayout).topItems.indexOf(actId) >= 0 ? '顶部' : '底部')
+              .type(ButtonType.Normal)
+              .height(24).fontSize(10).borderRadius(6).padding({ left: 8, right: 8 })
+              .fontColor($r('app.color.accent')).backgroundColor($r('app.color.tint'))
+              .onClick(async () => {
+                const next = this.cloneCfg();
+                next.sidebarLayout = toggleSidebarItemZone(normalizeSidebarLayout(this.cfg.sidebarLayout), actId);
+                await this.commitAppearance(next);
+              })
+            Button('↑')
+              .type(ButtonType.Normal)
+              .width(24).height(24).fontSize(10).padding(0).borderRadius(6)
+              .fontColor($r('app.color.ink')).backgroundColor($r('app.color.panel'))
+              .onClick(async () => {
+                const next = this.cloneCfg();
+                next.sidebarLayout = moveSidebarItem(normalizeSidebarLayout(this.cfg.sidebarLayout), actId, -1);
+                await this.commitAppearance(next);
+              })
+            Button('↓')
+              .type(ButtonType.Normal)
+              .width(24).height(24).fontSize(10).padding(0).borderRadius(6)
+              .fontColor($r('app.color.ink')).backgroundColor($r('app.color.panel'))
+              .onClick(async () => {
+                const next = this.cloneCfg();
+                next.sidebarLayout = moveSidebarItem(normalizeSidebarLayout(this.cfg.sidebarLayout), actId, 1);
+                await this.commitAppearance(next);
+              })
+            if (actId !== 'settings' && actId !== 'new_chat') {
+              Button(normalizeSidebarLayout(this.cfg.sidebarLayout).hiddenItems.indexOf(actId) >= 0 ? '隐藏中' : '显示')
+                .type(ButtonType.Normal)
+                .height(24).fontSize(10).borderRadius(6).padding({ left: 8, right: 8 })
+                .fontColor(normalizeSidebarLayout(this.cfg.sidebarLayout).hiddenItems.indexOf(actId) >= 0
+                  ? $r('app.color.muted') : $r('app.color.ink'))
+                .backgroundColor($r('app.color.panel'))
+                .onClick(async () => {
+                  const next = this.cloneCfg();
+                  next.sidebarLayout = toggleSidebarItemHidden(normalizeSidebarLayout(this.cfg.sidebarLayout), actId);
+                  await this.commitAppearance(next);
+                })
+            }
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .borderRadius(8)
+          .backgroundColor($r('app.color.canvas'))
+        }, (actId: SidebarActionId): string => actId + '_' + JSON.stringify(this.cfg.sidebarLayout || {}))
+      }
+      .width('100%')
+      .padding(12)
       .borderRadius(16)
       .backgroundColor($r('app.color.surface'))
     }

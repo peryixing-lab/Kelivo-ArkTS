@@ -5,7 +5,7 @@ import { image } from '@kit.ImageKit';
 import { pdfService } from '@kit.PDFKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { camera, cameraPicker } from '@kit.CameraKit';
-import { Attachment, AttachmentKind } from './Models';
+import { Attachment, AttachmentKind, Conversation, MessageVersion } from './Models';
 import { extractZipEntryText } from './ZipReader';
 
 export interface StorageBreakdown {
@@ -15,6 +15,18 @@ export interface StorageBreakdown {
   workspacesBytes: number;
   skillsBytes: number;
   totalBytes: number;
+}
+
+export interface StoredMediaEntry {
+  filePath: string;
+  fileName: string;
+  byteSize: number;
+  modifiedAt: number;
+  mime: string;
+  refConvId: string;
+  refConvTitle: string;
+  refMsgId: string;
+  isOrphan: boolean;
 }
 
 const TEXT_EXTENSIONS: string[] = [
@@ -184,16 +196,21 @@ async function ingestFileUri(
   uri: string,
   context: common.UIAbilityContext,
   imageQuality: number,
-  forceImageIfUnknown: boolean = false
+  forceImageIfUnknown: boolean = false,
+  maxTextMiB: number = 32
 ): Promise<Attachment> {
   const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
   try {
+    const clampedTextMiB = Math.max(1, Math.min(256, Math.round(maxTextMiB)));
+    const maxTextBytes = clampedTextMiB * 1024 * 1024;
     const size = (await fs.stat(file.fd)).size;
-    if (size > 20 * 1024 * 1024) {
-      throw new Error(file.name + ' 超过 20 MB 限制');
-    }
     const rawName = file.name || ('file_' + util.generateRandomUUID(true).slice(0, 8));
     const ext = rawName.split('.').pop()?.toLowerCase() || '';
+    const isLikelyText = TEXT_EXTENSIONS.includes(ext);
+    const hardCap = isLikelyText ? Math.max(20 * 1024 * 1024, maxTextBytes) : 20 * 1024 * 1024;
+    if (size > hardCap) {
+      throw new Error(rawName + ` 超过 ${isLikelyText ? clampedTextMiB : 20} MiB 限制`);
+    }
     const bytes = await readFileHandleBytes(file);
     const id = util.generateRandomUUID(true);
 
@@ -260,15 +277,17 @@ async function ingestFileUri(
         sizeBytes: bytes.length,
         kind: 'audio'
       };
-    } else if (TEXT_EXTENSIONS.includes(ext) || bytes.length <= 512 * 1024) {
-      if (bytes.length > 512 * 1024) throw new Error(rawName + ' 文本附件上限为 512 KB');
+    } else if (TEXT_EXTENSIONS.includes(ext) || bytes.length <= maxTextBytes) {
+      if (bytes.length > maxTextBytes) {
+        throw new Error(`${rawName} 文本附件上限为 ${clampedTextMiB} MiB`);
+      }
       const text = util.TextDecoder.create('utf-8', { fatal: false }).decodeToString(bytes);
       const savedPath = await saveAttachmentToSandbox(context.filesDir, id, rawName, 'text/plain', bytes, 'text');
       return {
         id,
         name: rawName,
         mime: 'text/plain',
-        data: text,
+        data: bytes.length <= 512 * 1024 ? text : '',
         filePath: savedPath,
         sizeBytes: bytes.length,
         kind: 'text'
@@ -282,7 +301,8 @@ async function ingestFileUri(
 
 export async function pickMultipleAttachments(
   context: common.UIAbilityContext,
-  imageQuality: number = 85
+  imageQuality: number = 85,
+  maxTextMiB: number = 32
 ): Promise<Attachment[]> {
   const paths = await new picker.DocumentViewPicker(context).select({
     maxSelectNumber: 6,
@@ -291,7 +311,7 @@ export async function pickMultipleAttachments(
   if (!paths.length) return [];
   const results: Attachment[] = [];
   for (let i = 0; i < paths.length; i++) {
-    results.push(await ingestFileUri(paths[i], context, imageQuality));
+    results.push(await ingestFileUri(paths[i], context, imageQuality, false, maxTextMiB));
   }
   return results;
 }
@@ -391,5 +411,121 @@ export async function clearDirectoryFiles(dir: string): Promise<number> {
       } catch (_) {}
     }
   } catch (_) {}
+  return removed;
+}
+
+interface MediaRefLocation {
+  convId: string;
+  convTitle: string;
+  msgId: string;
+}
+
+function guessMediaMime(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  return 'application/octet-stream';
+}
+
+function registerAttRef(map: Map<string, MediaRefLocation>, att: Attachment | undefined, loc: MediaRefLocation): void {
+  if (!att || !att.filePath) return;
+  map.set(att.filePath, loc);
+  const slash = att.filePath.lastIndexOf('/');
+  if (slash >= 0) {
+    map.set(att.filePath.slice(slash + 1), loc);
+  }
+}
+
+/** Scan stored sandbox media/attachment files and resolve referencing conversations & messages. */
+export async function scanStoredMediaItems(
+  filesDir: string,
+  conversations: Conversation[]
+): Promise<StoredMediaEntry[]> {
+  const refMap = new Map<string, MediaRefLocation>();
+  for (let ci = 0; ci < conversations.length; ci++) {
+    const conv = conversations[ci];
+    for (let mi = 0; mi < conv.messages.length; mi++) {
+      const msg = conv.messages[mi];
+      const loc: MediaRefLocation = { convId: conv.id, convTitle: conv.title || '未命名对话', msgId: msg.id };
+      registerAttRef(refMap, msg.attachment, loc);
+      if (msg.attachments) {
+        for (let i = 0; i < msg.attachments.length; i++) {
+          registerAttRef(refMap, msg.attachments[i], loc);
+        }
+      }
+      if (msg.generatedImages) {
+        for (let i = 0; i < msg.generatedImages.length; i++) {
+          registerAttRef(refMap, msg.generatedImages[i], loc);
+        }
+      }
+      if (msg.versions) {
+        for (let vi = 0; vi < msg.versions.length; vi++) {
+          const ver: MessageVersion = msg.versions[vi];
+          if (ver.generatedImages) {
+            for (let i = 0; i < ver.generatedImages.length; i++) {
+              registerAttRef(refMap, ver.generatedImages[i], loc);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const dirs = [filesDir + '/attachments', filesDir + '/media'];
+  const entries: StoredMediaEntry[] = [];
+  for (let di = 0; di < dirs.length; di++) {
+    const dir = dirs[di];
+    try {
+      if (!await fs.access(dir)) continue;
+      const names = await fs.listFile(dir);
+      for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const fullPath = dir + '/' + name;
+        try {
+          const st = await fs.stat(fullPath);
+          if (st.isDirectory()) continue;
+          const loc = refMap.get(fullPath) || refMap.get(name);
+          entries.push({
+            filePath: fullPath,
+            fileName: name,
+            byteSize: st.size,
+            modifiedAt: st.mtime || 0,
+            mime: guessMediaMime(name),
+            refConvId: loc ? loc.convId : '',
+            refConvTitle: loc ? loc.convTitle : '',
+            refMsgId: loc ? loc.msgId : '',
+            isOrphan: !loc
+          });
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  entries.sort((a: StoredMediaEntry, b: StoredMediaEntry): number => b.byteSize - a.byteSize);
+  return entries;
+}
+
+export async function deleteStoredMediaFile(filePath: string): Promise<boolean> {
+  try {
+    if (await fs.access(filePath)) {
+      await fs.unlink(filePath);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+export async function cleanOrphanAttachments(entries: StoredMediaEntry[]): Promise<number> {
+  let removed = 0;
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].isOrphan) {
+      const ok = await deleteStoredMediaFile(entries[i].filePath);
+      if (ok) removed++;
+    }
+  }
   return removed;
 }

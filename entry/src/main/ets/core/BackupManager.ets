@@ -907,6 +907,87 @@ export async function readLocalSnapshotBytes(filesDir: string, fileName: string)
   return readBinaryFile(filesDir + '/snapshots/' + fileName);
 }
 
+/** Read-only conversation browser helper for local backup copies without modifying workspace or attachments. */
+export async function previewConversationsFromSnapshotBytes(
+  context: common.UIAbilityContext | undefined,
+  rawBytes: Uint8Array,
+  presetPassword: string = '',
+  promptPassword?: PasswordPromptFn
+): Promise<Conversation[]> {
+  const unwrapped = await unwrapEncryptedBytes(rawBytes, presetPassword, promptPassword);
+  const decoder = util.TextDecoder.create('utf-8', { fatal: false });
+  const isZip = unwrapped.length >= 4 && unwrapped[0] === 0x50 && unwrapped[1] === 0x4b;
+  let parsed: ParsedBackupData | undefined = undefined;
+
+  if (isZip) {
+    const entries = listZipEntries(unwrapped);
+    const harmonyEntry = findZipEntry(entries, 'kelivo_harmony_workspace.json');
+    if (harmonyEntry) {
+      const hJson = decoder.decodeToString(await extractZipEntryBytes(unwrapped, harmonyEntry));
+      parsed = parseHarmonyBackupJson(hJson);
+    }
+    if (!parsed) {
+      const manifestEntry = findZipEntry(entries, 'manifest.json');
+      if (manifestEntry) {
+        const manifestText = decoder.decodeToString(await extractZipEntryBytes(unwrapped, manifestEntry));
+        if (manifestText.includes('"chatbox-backup"')) {
+          const filesMap: Record<string, string> = {};
+          filesMap['manifest.json'] = manifestText;
+          for (let i = 0; i < entries.length; i++) {
+            const norm = normalizeZipEntryPath(entries[i].name);
+            if (!norm.endsWith('.json') || norm === 'manifest.json') continue;
+            if (entries[i].size > 32 * 1024 * 1024) continue;
+            try {
+              filesMap[norm] = decoder.decodeToString(await extractZipEntryBytes(unwrapped, entries[i]));
+            } catch (_) {}
+          }
+          parsed = parseChatboxData(assembleChatboxZipV2Json(filesMap));
+        }
+      }
+    }
+    if (!parsed) {
+      const dbEntry = findZipEntry(entries, 'database/kelivo.db');
+      const chatsEntry = findZipEntry(entries, 'chats.json');
+      if (dbEntry && context) {
+        const dbRaw = await extractZipEntryBytes(unwrapped, dbEntry);
+        const convs = await readAndroidSqliteChats(context, dbRaw, new Map<string, string>());
+        parsed = { sourceName: 'Kelivo (Android)', secretsToStore: {}, conversations: convs };
+      } else if (chatsEntry) {
+        const cText = decoder.decodeToString(await extractZipEntryBytes(unwrapped, chatsEntry));
+        parsed = { sourceName: 'Kelivo (Android)', secretsToStore: {}, conversations: parseAndroidChatsJson(cText) };
+      }
+    }
+    if (!parsed) {
+      const jsonEntries = entries.filter((e: ZipEntryMeta): boolean =>
+        normalizeZipEntryPath(e.name).toLowerCase().endsWith('.json') && e.size > 0 && e.size < 64 * 1024 * 1024
+      );
+      for (let i = 0; i < jsonEntries.length; i++) {
+        try {
+          const txt = decoder.decodeToString(await extractZipEntryBytes(unwrapped, jsonEntries[i]));
+          if (txt.includes('"localStorage"') && txt.includes('"indexedDB"')) {
+            parsed = parseCherryStudioData(txt);
+            break;
+          }
+        } catch (_) {}
+      }
+    }
+  } else {
+    const plainText = decoder.decodeToString(unwrapped);
+    const trimmed = plainText.trim();
+    if (trimmed.includes('"kelivo-workspace-backup"') || trimmed.includes('"kelivo-arkui-full"')) {
+      parsed = parseHarmonyBackupJson(plainText);
+    } else if (trimmed.includes('"provider_configs_v1"') || trimmed.includes('"assistants_v1"')) {
+      parsed = parseAndroidSettingsJson(plainText);
+    } else {
+      parsed = detectAndParseThirdPartyJson(plainText);
+    }
+  }
+
+  const convs = parsed?.conversations ? parsed.conversations.slice() : [];
+  convs.sort((a: Conversation, b: Conversation): number => (b.updated || 0) - (a.updated || 0));
+  return convs;
+}
+
 export async function readLocalSnapshotPayload(filesDir: string, fileName: string): Promise<string> {
   const bytes = await readLocalSnapshotBytes(filesDir, fileName);
   return util.TextDecoder.create('utf-8').decodeToString(bytes);

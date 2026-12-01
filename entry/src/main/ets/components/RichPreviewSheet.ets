@@ -58,7 +58,12 @@ function escapeHtmlAttr(raw: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function buildPreviewHtml(kind: RichPreviewKind, content: string, hasAppBridge: boolean): string {
+function buildPreviewHtml(
+  kind: RichPreviewKind,
+  content: string,
+  hasAppBridge: boolean,
+  mathFont: 'standard' | 'stixTwo' = 'standard'
+): string {
   const bridgeShim = hasAppBridge ?
     '<script>window.kelivo={readJson:async function(p,d){return JSON.parse(kelivoNative.readJsonSync(p,JSON.stringify(d)));},' +
     'saveJson:async function(p,v){return kelivoNative.saveJsonSync(p,JSON.stringify(v));}};</script>' : '';
@@ -88,9 +93,12 @@ function buildPreviewHtml(kind: RichPreviewKind, content: string, hasAppBridge: 
   }
   if (kind === 'math') {
     const escaped = JSON.stringify(content);
+    const stixOverride = mathFont === 'stixTwo'
+      ? '.katex,.katex .mathnormal,.katex .mord{font-family:"STIX Two Math","Cambria Math",serif !important;}'
+      : '';
     return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">' +
-      '<style>body{margin:0;padding:24px;font-size:20px;display:flex;justify-content:center;align-items:center;min-height:60vh;background:#fff;color:#1a1b21;}pre{white-space:pre-wrap;font-size:15px;}</style>' +
+      '<style>body{margin:0;padding:24px;font-size:20px;display:flex;justify-content:center;align-items:center;min-height:60vh;background:#fff;color:#1a1b21;}pre{white-space:pre-wrap;font-size:15px;}' + stixOverride + '</style>' +
       '</head><body><div id="out"></div>' +
       '<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>' +
       '<script>var src=' + escaped + ';var el=document.getElementById("out");' +
@@ -140,13 +148,23 @@ export struct RichPreviewSheet {
   previewKind: RichPreviewKind = 'html';
   sourceCode: string = '';
   appDataKey: string = '';
+  mathFont: 'standard' | 'stixTwo' = 'standard';
+  canEditSource: boolean = false;
+  onSaveEditedSource: (nextCode: string) => Promise<void> = async () => {};
   onClose: () => void = () => {};
+  @State currentSource: string = '';
+  @State editingDraft: string = '';
+  @State isEditing: boolean = false;
   @State showSource: boolean = false;
+  @State saving: boolean = false;
+  @State saveError: string = '';
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge?: AppHtmlBridge;
   private loaded: boolean = false;
 
   aboutToAppear(): void {
+    this.currentSource = this.sourceCode;
+    this.editingDraft = this.sourceCode;
     if (this.appDataKey) {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const dir = ctx.filesDir + '/app_data/' + this.appDataKey.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -158,10 +176,28 @@ export struct RichPreviewSheet {
   private renderWeb(): void {
     if (this.loaded) return;
     this.loaded = true;
-    const html = buildPreviewHtml(this.previewKind, this.sourceCode, !!this.bridge);
+    const html = buildPreviewHtml(this.previewKind, this.currentSource, !!this.bridge, this.mathFont);
     try {
       this.controller.loadData(html, 'text/html', 'UTF-8', 'https://kelivo.local/');
     } catch (_) {}
+  }
+
+  private async saveDraft(): Promise<void> {
+    if (this.saving) return;
+    this.saving = true;
+    this.saveError = '';
+    try {
+      await this.onSaveEditedSource(this.editingDraft);
+      this.currentSource = this.editingDraft;
+      this.loaded = false;
+      this.isEditing = false;
+      this.showSource = false;
+      this.renderWeb();
+    } catch (e) {
+      this.saveError = (e as Error).message || String(e);
+    } finally {
+      this.saving = false;
+    }
   }
 
   build() {
@@ -170,14 +206,81 @@ export struct RichPreviewSheet {
         Button('关闭').backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).onClick(() => this.onClose())
         Text(this.previewTitle).fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.ink'))
           .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Button(this.showSource ? '渲染视图' : '源码').height(32).fontSize(13)
-          .backgroundColor($r('app.color.panel')).fontColor($r('app.color.ink'))
-          .onClick(() => { this.showSource = !this.showSource; })
+        if (this.canEditSource && !this.isEditing) {
+          Button('编辑')
+            .height(32).fontSize(13)
+            .backgroundColor($r('app.color.tint')).fontColor($r('app.color.accent'))
+            .onClick(() => {
+              this.editingDraft = this.currentSource;
+              this.saveError = '';
+              this.loaded = false;
+              this.isEditing = true;
+              this.showSource = false;
+            })
+        }
+        if (!this.isEditing) {
+          Button(this.showSource ? '渲染视图' : '源码').height(32).fontSize(13)
+            .backgroundColor($r('app.color.panel')).fontColor($r('app.color.ink'))
+            .onClick(() => {
+              this.loaded = false;
+              this.showSource = !this.showSource;
+            })
+        }
       }.width('100%').height(58).padding({ left: 8, right: 12 })
 
-      if (this.showSource) {
+      if (this.saveError.length > 0) {
+        Text(this.saveError)
+          .fontSize(12)
+          .fontColor('#D93838')
+          .padding({ left: 16, right: 16, bottom: 6 })
+          .width('100%')
+      }
+
+      if (this.isEditing) {
+        Column({ space: 10 }) {
+          TextArea({ text: this.editingDraft })
+            .layoutWeight(1)
+            .width('100%')
+            .fontFamily('monospace')
+            .fontSize(13)
+            .borderRadius(10)
+            .backgroundColor($r('app.color.panel'))
+            .onChange((v: string) => {
+              this.editingDraft = v;
+            })
+          Row({ space: 8 }) {
+            Button('取消')
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(13)
+              .borderRadius(10)
+              .fontColor($r('app.color.ink'))
+              .backgroundColor($r('app.color.panel'))
+              .onClick(() => {
+                this.loaded = false;
+                this.isEditing = false;
+                this.saveError = '';
+              })
+            Button(this.saving ? '保存中...' : '保存并渲染')
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(13)
+              .borderRadius(10)
+              .fontColor($r('app.color.on_accent'))
+              .backgroundColor($r('app.color.accent'))
+              .enabled(!this.saving)
+              .onClick(() => {
+                this.saveDraft().catch(() => {});
+              })
+          }
+          .width('100%')
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 16 })
+      } else if (this.showSource) {
         Scroll() {
-          Text(this.sourceCode).fontFamily('monospace').fontSize(13).lineHeight(20)
+          Text(this.currentSource).fontFamily('monospace').fontSize(13).lineHeight(20)
             .fontColor($r('app.color.ink')).copyOption(CopyOptions.LocalDevice)
             .padding(16).width('100%')
         }.layoutWeight(1).width('100%')

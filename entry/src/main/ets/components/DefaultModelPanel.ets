@@ -51,7 +51,13 @@ export struct DefaultModelPanel {
       ocrProviderId: this.modelDefaults.ocrProviderId || '',
       ocrModelId: this.modelDefaults.ocrModelId || '',
       memoryProviderId: this.modelDefaults.memoryProviderId || '',
-      memoryModelId: this.modelDefaults.memoryModelId || ''
+      memoryModelId: this.modelDefaults.memoryModelId || '',
+      imageProviderId: this.modelDefaults.imageProviderId || '',
+      imageModelId: this.modelDefaults.imageModelId || '',
+      videoProviderId: this.modelDefaults.videoProviderId || '',
+      videoModelId: this.modelDefaults.videoModelId || '',
+      promptEnhanceProviderId: this.modelDefaults.promptEnhanceProviderId || '',
+      promptEnhanceModelId: this.modelDefaults.promptEnhanceModelId || ''
     };
   }
 
@@ -109,6 +115,15 @@ export struct DefaultModelPanel {
     } else if (roleKey === 'memory') {
       next.memoryProviderId = provId;
       next.memoryModelId = modelId;
+    } else if (roleKey === 'image') {
+      next.imageProviderId = provId;
+      next.imageModelId = modelId;
+    } else if (roleKey === 'video') {
+      next.videoProviderId = provId;
+      next.videoModelId = modelId;
+    } else if (roleKey === 'promptEnhance') {
+      next.promptEnhanceProviderId = provId;
+      next.promptEnhanceModelId = modelId;
     }
     this.editingRoleKey = '';
     await this.onSaveDefaults(next);
@@ -403,6 +418,35 @@ export struct DefaultModelPanel {
             '对话后门控提取用户身份、习惯与指令偏好时使用的后台模型。',
             this.modelDefaults.memoryProviderId,
             this.modelDefaults.memoryModelId
+          )
+
+          this.modelRoleCard(
+            'image',
+            $r('sys.symbol.paintbrush'),
+            '默认生图模型',
+            'AI 创作工坊与对话内生图工具 (generate_image) 默认使用的图像模型。',
+            this.modelDefaults.imageProviderId,
+            this.modelDefaults.imageModelId,
+            '自动匹配支持生图的模型'
+          )
+
+          this.modelRoleCard(
+            'video',
+            $r('sys.symbol.camera'),
+            '默认视频生成模型',
+            'AI 创作工坊切换到视频创作时默认使用的视频生成模型。',
+            this.modelDefaults.videoProviderId,
+            this.modelDefaults.videoModelId,
+            '自动匹配支持视频的模型'
+          )
+
+          this.modelRoleCard(
+            'promptEnhance',
+            $r('sys.symbol.wand_and_stars'),
+            '提示词润色模型',
+            '创作工坊点击“润色提示词”时用于扩写英文/中文提示词的模型。',
+            this.modelDefaults.promptEnhanceProviderId,
+            this.modelDefaults.promptEnhanceModelId
           )
         }
         .width('100%')

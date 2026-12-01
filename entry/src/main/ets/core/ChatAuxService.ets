@@ -9,7 +9,8 @@ import {
   SearchHit,
   SearchServiceConfig,
   UserProfileField,
-  Workspace
+  Workspace,
+  resolveEffectiveApiKey
 } from './Models';
 import { ToolSchemaCandidate } from '../components/DiagnosticsPanel';
 import { RegisteredTool } from './ToolRegistry';
@@ -30,6 +31,7 @@ import { selectApiKey } from './KeyPool';
 import { ChatStream, completeOnce } from './ChatClient';
 import { RichFragment, makeAdvancedChatCall } from './Protocol';
 import { buildCompressionPrompt } from './ContextUtils';
+import { GENERATE_IMAGE_TOOL_NAME, executeGenerateImageToolCall } from './GenerateImageTool';
 
 export interface ResolvedProviderAuth {
   key: string;
@@ -77,6 +79,7 @@ export async function resolveProviderKeyAndProxy(p: Provider): Promise<ResolvedP
   if (!key && p.secretRef) {
     key = await readKey(p.secretRef);
   }
+  key = resolveEffectiveApiKey(p, key);
   const proxyPass = p.proxy?.passwordRef ? await readKey(p.proxy.passwordRef) : '';
   return { key, keyEntryId, proxyPass };
 }
@@ -223,7 +226,7 @@ export async function generateChatSuggestions(
   }
 }
 
-/** Translate a message between Chinese and English using the configured translation role model. */
+/** Translate a message using the configured translation preferences and translation role model. */
 export async function translateChatMessageText(
   workspace: Workspace,
   fallbackProv: Provider,
@@ -233,9 +236,46 @@ export async function translateChatMessageText(
 ): Promise<string> {
   const role = resolveRoleProviderTarget(workspace, fallbackProv, fallbackModelId, 'translate');
   const auth = await resolveProviderKeyAndProxy(role.prov);
+  const prefs = workspace.translationPrefs;
+  const chatTargetId = prefs?.chatTargetLangId || 'auto';
+  let sysPrompt = '若输入主要为中文请译为地道英文，否则译为地道简体中文，保留格式，只输出译文。';
+  if (chatTargetId && chatTargetId !== 'auto') {
+    const visible = (prefs?.customLanguages || []).concat([]);
+    let targetName = '';
+    let targetPrompt = '';
+    const customHit = visible.find((item): boolean => item.id === chatTargetId);
+    if (customHit) {
+      targetName = customHit.name;
+      targetPrompt = customHit.promptName;
+    } else {
+      const builtinMap: Record<string, string[]> = {
+        'zh-CN': ['简体中文', 'Simplified Chinese'],
+        'zh-TW': ['繁體中文', 'Traditional Chinese'],
+        'en': ['English', 'English'],
+        'ja': ['日本語', 'Japanese'],
+        'ko': ['한국어', 'Korean'],
+        'fr': ['Français', 'French'],
+        'de': ['Deutsch', 'German'],
+        'es': ['Español', 'Spanish'],
+        'ru': ['Русский', 'Russian'],
+        'pt': ['Português', 'Portuguese'],
+        'it': ['Italiano', 'Italian'],
+        'ar': ['العربية', 'Arabic'],
+        'tr': ['Türkçe', 'Turkish']
+      };
+      const pair = builtinMap[chatTargetId];
+      if (pair) {
+        targetName = pair[0];
+        targetPrompt = pair[1];
+      }
+    }
+    if (targetName.length > 0) {
+      sysPrompt = `请将用户输入准确翻译为地道${targetName}（${targetPrompt}），保留原有 Markdown 格式，只输出译文。`;
+    }
+  }
   return completeOnce(
     role.prov, auth.key,
-    '若输入主要为中文请译为地道英文，否则译为地道简体中文，保留格式，只输出译文。',
+    sysPrompt,
     text, role.model, 2048, auth.proxyPass, chatId
   );
 }
@@ -375,6 +415,9 @@ export async function executeChatRegisteredTool(
         env.workspace.conversations.find((item: Conversation): boolean => item.id === chat.id) || chat
     };
     return executeDeviceTool(tool.declaration.name, argsJson, bridge);
+  }
+  if (tool.source === 'media' || tool.declaration.name === GENERATE_IMAGE_TOOL_NAME) {
+    return executeGenerateImageToolCall(argsJson, env.workspace, env.hostContext.filesDir);
   }
   if (tool.source === 'mcp' && tool.serverId) {
     const res = await env.mcpManager.invokeMcpTool(tool.serverId, tool.declaration.name, argsJson);

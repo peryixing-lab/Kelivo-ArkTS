@@ -23,12 +23,18 @@ export function syncWindowBackgroundColor(hexColor: string): void {
   }
 }
 
+export async function toggleWindowPin(): Promise<boolean> {
+  if (!sharedWindowController) return false;
+  return sharedWindowController.toggleWindowPin();
+}
+
 export class AppWindowController {
   private mainWindow?: window.Window;
   private uiContext?: UIContext;
   private originalBarProps?: window.SystemBarProperties;
   private lastBarThemeKey: string = '';
   private lastWindowBgHex: string = '';
+  private pinnedTopMost: boolean = false;
 
   private readonly handleAvoidAreaChange = (data: window.AvoidAreaOptions): void => {
     if (data.type === window.AvoidAreaType.TYPE_KEYBOARD) {
@@ -76,6 +82,8 @@ export class AppWindowController {
     } catch (_) {}
 
     AppStorage.setOrCreate('windowKeyboardHeightVp', 0);
+    AppStorage.setOrCreate('windowPinnedTopMost', false);
+    this.pinnedTopMost = false;
 
     try {
       this.originalBarProps = win.getWindowSystemBarProperties();
@@ -151,6 +159,22 @@ export class AppWindowController {
     this.lastBarThemeKey = '';
     this.lastWindowBgHex = '';
     AppStorage.setOrCreate('windowKeyboardHeightVp', 0);
+    AppStorage.setOrCreate('windowPinnedTopMost', false);
+    this.pinnedTopMost = false;
+  }
+
+  async toggleWindowPin(): Promise<boolean> {
+    const win = this.mainWindow;
+    if (!win) return false;
+    const next = !this.pinnedTopMost;
+    try {
+      await win.setWindowTopmost(next);
+      this.pinnedTopMost = next;
+      AppStorage.setOrCreate('windowPinnedTopMost', next);
+      return next;
+    } catch (_) {
+      return this.pinnedTopMost;
+    }
   }
 
   syncWindowBackground(hexColor: string): void {

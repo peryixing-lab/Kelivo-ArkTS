@@ -186,3 +186,161 @@ export function buildUnifiedDiff(relPath: string, oldText: string, newText: stri
   });
   return `${header}\n${body.join('\n')}`;
 }
+
+export const MAX_WORKSPACE_EDIT_BYTES = 128 * 1024;
+export const MAX_WORKSPACE_EDIT_LINES = 2000;
+
+export type WorkspacePreviewKind = 'html' | 'markdown' | 'svg' | 'mermaid' | '';
+
+export interface WorkspaceTextSnapshot {
+  relPath: string;
+  content: string;
+  lineEnding: '\n' | '\r\n';
+  hasBom: boolean;
+  byteSize: number;
+  lineCount: number;
+}
+
+export interface WorkspaceTextValidation {
+  ok: boolean;
+  reason?: string;
+  text: string;
+  lineEnding: '\n' | '\r\n';
+  hasBom: boolean;
+  lineCount: number;
+}
+
+/** Determine whether a workspace file path maps to an editable rich preview format. */
+export function previewKindForWorkspacePath(relPath: string): WorkspacePreviewKind {
+  const lower = (relPath || '').trim().toLowerCase();
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'markdown';
+  if (lower.endsWith('.svg')) return 'svg';
+  if (lower.endsWith('.mmd') || lower.endsWith('.mermaid')) return 'mermaid';
+  return '';
+}
+
+function decodeUtf8StrictOrLossy(bytes: Uint8Array): string {
+  // Decode UTF-8 without depending on Kit-specific TextDecoder so pure unit tests also run cleanly.
+  let out = '';
+  let i = 0;
+  while (i < bytes.length) {
+    const b0 = bytes[i];
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+      i += 1;
+    } else if ((b0 & 0xe0) === 0xc0 && i + 1 < bytes.length) {
+      const b1 = bytes[i + 1] & 0x3f;
+      out += String.fromCharCode(((b0 & 0x1f) << 6) | b1);
+      i += 2;
+    } else if ((b0 & 0xf0) === 0xe0 && i + 2 < bytes.length) {
+      const b1 = bytes[i + 1] & 0x3f;
+      const b2 = bytes[i + 2] & 0x3f;
+      out += String.fromCharCode(((b0 & 0x0f) << 12) | (b1 << 6) | b2);
+      i += 3;
+    } else if ((b0 & 0xf8) === 0xf0 && i + 3 < bytes.length) {
+      const b1 = bytes[i + 1] & 0x3f;
+      const b2 = bytes[i + 2] & 0x3f;
+      const b3 = bytes[i + 3] & 0x3f;
+      const cp = (((b0 & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3) - 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+      i += 4;
+    } else {
+      out += '\ufffd';
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function encodeUtf8Bytes(text: string): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    let cp = text.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+        i++;
+      }
+    }
+    if (cp < 0x80) {
+      out.push(cp);
+    } else if (cp < 0x800) {
+      out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      out.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f)
+      );
+    }
+  }
+  return new Uint8Array(out);
+}
+
+/** Validate text snapshot byte size (<= 128 KiB), absence of NUL bytes, line count (<= 2000), BOM & line endings. */
+export function validateEditableTextBytes(bytes: Uint8Array): WorkspaceTextValidation {
+  if (bytes.length > MAX_WORKSPACE_EDIT_BYTES) {
+    return {
+      ok: false,
+      reason: `文件超过 ${Math.floor(MAX_WORKSPACE_EDIT_BYTES / 1024)} KiB 编辑上限，请使用外部编辑器`,
+      text: '',
+      lineEnding: '\n',
+      hasBom: false,
+      lineCount: 0
+    };
+  }
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0) {
+      return {
+        ok: false,
+        reason: '检测到二进制或 NUL 字节，无法作为纯文本编辑',
+        text: '',
+        lineEnding: '\n',
+        hasBom: false,
+        lineCount: 0
+      };
+    }
+  }
+  const hasBom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const payload = hasBom ? bytes.subarray(3) : bytes;
+  const decoded = decodeUtf8StrictOrLossy(payload);
+  const lineEnding: '\n' | '\r\n' = decoded.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = decoded.replace(/\r\n/g, '\n');
+  const lineCount = normalized.length === 0 ? 1 : normalized.split('\n').length;
+  if (lineCount > MAX_WORKSPACE_EDIT_LINES) {
+    return {
+      ok: false,
+      reason: `文件超过 ${MAX_WORKSPACE_EDIT_LINES} 行预览编辑限制`,
+      text: '',
+      lineEnding,
+      hasBom,
+      lineCount
+    };
+  }
+  return {
+    ok: true,
+    text: normalized,
+    lineEnding,
+    hasBom,
+    lineCount
+  };
+}
+
+/** Re-encode edited text preserving original line endings and UTF-8 BOM. */
+export function encodeEditableTextSnapshot(content: string, lineEnding: '\n' | '\r\n', hasBom: boolean): Uint8Array {
+  const normalized = (content || '').replace(/\r\n/g, '\n');
+  const finalStr = lineEnding === '\r\n' ? normalized.replace(/\n/g, '\r\n') : normalized;
+  const body = encodeUtf8Bytes(finalStr);
+  if (!hasBom) return body;
+  const withBom = new Uint8Array(body.length + 3);
+  withBom[0] = 0xef;
+  withBom[1] = 0xbb;
+  withBom[2] = 0xbf;
+  withBom.set(body, 3);
+  return withBom;
+}

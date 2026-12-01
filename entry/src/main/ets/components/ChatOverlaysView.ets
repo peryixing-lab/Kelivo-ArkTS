@@ -129,47 +129,80 @@ export struct ChatMessageActionSheet {
   }
 }
 
+interface IndexedOutlineItem {
+  origIdx: number;
+  msg: ChatMessage;
+}
+
 @Component
 export struct ChatMiniMapSheet {
   @Prop messages: ChatMessage[] = [];
   @Prop palette: PaletteTokens = BUILTIN_PALETTES[0].light;
   @StorageProp('effectiveDarkMode') isDark: boolean = false;
   @StorageProp('immersiveLightEnabled') immersiveLight: boolean = true;
+  @State outlineQuery: string = '';
 
   onClose: () => void = () => {};
   onJumpTop: () => void = () => {};
   onJumpBottom: () => void = () => {};
   onJumpIndex: (idx: number) => void = () => {};
 
+  private filteredOutlineItems(): IndexedOutlineItem[] {
+    const q = this.outlineQuery.trim().toLowerCase();
+    const out: IndexedOutlineItem[] = [];
+    for (let i = 0; i < this.messages.length; i++) {
+      const m = this.messages[i];
+      if (!q || (m.text || '').toLowerCase().includes(q) || (m.model || '').toLowerCase().includes(q)) {
+        out.push({ origIdx: i, msg: m });
+      }
+    }
+    return out;
+  }
+
   @Builder
   private miniMapControls() {
-    Row({ space: 8 }) {
-      SymbolGlyph($r('sys.symbol.map'))
-        .fontSize(17)
-        .fontColor([$r('app.color.accent')])
-      Text('共 ' + this.messages.length + ' 条消息 · 点击跳转')
-        .fontSize(13)
-        .fontColor($r('app.color.muted'))
-        .layoutWeight(1)
-      if (this.messages.length > 1) {
-        Button('顶部')
-          .type(ButtonType.Normal)
-          .height(26)
-          .fontSize(11)
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.map'))
+          .fontSize(17)
+          .fontColor([$r('app.color.accent')])
+        Text('共 ' + this.messages.length + ' 条消息 · 点击跳转')
+          .fontSize(13)
+          .fontColor($r('app.color.muted'))
+          .layoutWeight(1)
+        if (this.messages.length > 1) {
+          Button('顶部')
+            .type(ButtonType.Normal)
+            .height(26)
+            .fontSize(11)
+            .padding({ left: 10, right: 10 })
+            .borderRadius(13)
+            .backgroundColor($r('app.color.tint'))
+            .fontColor($r('app.color.accent'))
+            .onClick(() => { this.onJumpTop(); })
+          Button('最新')
+            .type(ButtonType.Normal)
+            .height(26)
+            .fontSize(11)
+            .padding({ left: 10, right: 10 })
+            .borderRadius(13)
+            .backgroundColor($r('app.color.tint'))
+            .fontColor($r('app.color.accent'))
+            .onClick(() => { this.onJumpBottom(); })
+        }
+      }
+      .width('100%')
+
+      if (this.messages.length > 2) {
+        TextInput({ text: this.outlineQuery, placeholder: '过滤大纲中的消息内容...' })
+          .height(32)
+          .fontSize(12)
+          .borderRadius(10)
+          .backgroundColor($r('app.color.canvas'))
           .padding({ left: 10, right: 10 })
-          .borderRadius(13)
-          .backgroundColor($r('app.color.tint'))
-          .fontColor($r('app.color.accent'))
-          .onClick(() => { this.onJumpTop(); })
-        Button('最新')
-          .type(ButtonType.Normal)
-          .height(26)
-          .fontSize(11)
-          .padding({ left: 10, right: 10 })
-          .borderRadius(13)
-          .backgroundColor($r('app.color.tint'))
-          .fontColor($r('app.color.accent'))
-          .onClick(() => { this.onJumpBottom(); })
+          .onChange((v: string) => {
+            this.outlineQuery = v;
+          })
       }
     }
     .width('100%')
@@ -180,9 +213,9 @@ export struct ChatMiniMapSheet {
 
   @Builder
   private miniMapItems() {
-    if (this.messages.length === 0) {
+    if (this.filteredOutlineItems().length === 0) {
       Column({ space: 6 }) {
-        Text('当前对话暂无消息')
+        Text(this.messages.length === 0 ? '当前对话暂无消息' : '未匹配到相关消息')
           .fontSize(14)
           .fontColor($r('app.color.muted'))
       }
@@ -193,14 +226,14 @@ export struct ChatMiniMapSheet {
       .backgroundColor(ImmersiveMaterialStyle.sheetCardBackground(this.immersiveLight))
     } else {
       Column({ space: 6 }) {
-        ForEach(this.messages, (m: ChatMessage, idx: number) => {
+        ForEach(this.filteredOutlineItems(), (entry: IndexedOutlineItem) => {
           Row({ space: 10 }) {
-            Text('#' + (idx + 1) + (m.role === 'user' ? ' 问' : ' 答'))
+            Text('#' + (entry.origIdx + 1) + (entry.msg.role === 'user' ? ' 问' : ' 答'))
               .fontSize(12)
               .fontWeight(FontWeight.Bold)
-              .fontColor(m.role === 'user' ? $r('app.color.accent') : $r('app.color.muted'))
+              .fontColor(entry.msg.role === 'user' ? $r('app.color.accent') : $r('app.color.muted'))
               .width(54)
-            Text(m.text.replace(/\s+/g, ' ').slice(0, 80) || '[空/附件]')
+            Text(entry.msg.text.replace(/\s+/g, ' ').slice(0, 80) || '[空/附件]')
               .fontSize(13)
               .fontColor($r('app.color.ink'))
               .maxLines(2)
@@ -211,8 +244,8 @@ export struct ChatMiniMapSheet {
           .padding({ left: 12, right: 12, top: 10, bottom: 10 })
           .borderRadius(12)
           .backgroundColor(ImmersiveMaterialStyle.sheetCardBackground(this.immersiveLight))
-          .onClick(() => { this.onJumpIndex(idx); })
-        }, (m: ChatMessage, idx: number) => 'mm-' + idx + '-' + m.id)
+          .onClick(() => { this.onJumpIndex(entry.origIdx); })
+        }, (entry: IndexedOutlineItem) => 'mm-' + entry.origIdx + '-' + entry.msg.id)
       }
       .width('100%')
       .padding({ top: 2, bottom: 4 })
@@ -324,6 +357,7 @@ export struct ChatWideSidePanel {
   onSaveWorkspaces: (list: LocalWorkspace[], activeWsId: string) => Promise<void> = async () => {};
   onSaveEnvVars: (vars: EnvVar[]) => Promise<void> = async () => {};
   onOpenHtmlPreview: (title: string, html: string) => void = () => {};
+  onOpenWorkspacePreview: (wsRoot: string, relPath: string) => void = () => {};
   onSaveBookmarks: (list: BrowserBookmark[]) => Promise<void> = async () => {};
   onExtractToChat: (title: string, text: string) => void = () => {};
 
@@ -355,6 +389,7 @@ export struct ChatWideSidePanel {
           onSaveWorkspaces: (list: LocalWorkspace[], activeWsId: string) => this.onSaveWorkspaces(list, activeWsId),
           onSaveEnvVars: (vars: EnvVar[]) => this.onSaveEnvVars(vars),
           onOpenHtmlPreview: (title: string, html: string) => { this.onOpenHtmlPreview(title, html); },
+          onOpenWorkspacePreview: (wsRoot: string, relPath: string) => { this.onOpenWorkspacePreview(wsRoot, relPath); },
           onClose: () => { this.onChangeMode(''); }
         }).layoutWeight(1)
       } else {

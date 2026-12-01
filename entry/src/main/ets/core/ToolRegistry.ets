@@ -1,7 +1,7 @@
 import { McpServerConfig, SearchServiceConfig, SystemSettings, ToolSchemaOverride } from './Models';
 import { ToolDeclaration } from './Protocol';
 
-export type ToolSourceKind = 'builtin' | 'mcp' | 'workspace' | 'browser' | 'memory' | 'skill' | 'device';
+export type ToolSourceKind = 'builtin' | 'mcp' | 'workspace' | 'browser' | 'memory' | 'skill' | 'device' | 'media';
 
 export interface RegisteredTool {
   declaration: ToolDeclaration;

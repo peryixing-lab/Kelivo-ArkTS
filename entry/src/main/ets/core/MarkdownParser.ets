@@ -1,5 +1,5 @@
 export type MdBlockKind =
-  'heading' | 'paragraph' | 'code' | 'table' | 'blockquote' | 'list' | 'hr' | 'math_block' | 'image' | 'gen_ui';
+  'heading' | 'paragraph' | 'code' | 'table' | 'blockquote' | 'list' | 'hr' | 'math_block' | 'image' | 'gen_ui' | 'details';
 
 export interface MdListItem {
   text: string;
@@ -18,6 +18,8 @@ export interface MdBlock {
   items: MdListItem[];
   imageUrl: string;
   imageAlt: string;
+  summary?: string;
+  open?: boolean;
 }
 
 export type MdInlineKind =
@@ -96,6 +98,40 @@ export function parseMarkdownBlocks(source: string): MdBlock[] {
 
     if (!trimmed) {
       i++;
+      continue;
+    }
+
+    // HTML <details> collapsible block
+    if (/^<details(?:\s|>)/i.test(trimmed)) {
+      const openAttr = /\bopen\b/i.test(trimmed);
+      let combined = line;
+      while (i + 1 < lines.length && !/<\/details\s*>/i.test(combined)) {
+        i++;
+        combined += '\n' + lines[i];
+      }
+      i++;
+      const openEnd = combined.indexOf('>');
+      let inner = openEnd >= 0 ? combined.slice(openEnd + 1) : combined;
+      inner = inner.replace(/<\/details\s*>\s*$/i, '').trim();
+      let summary = '详情';
+      const sumMatch = inner.match(/^<summary[^>]*>([\s\S]*?)<\/summary>/i);
+      if (sumMatch) {
+        summary = sumMatch[1].replace(/<[^>]+>/g, '').trim() || '详情';
+        inner = inner.slice(sumMatch[0].length).trim();
+      }
+      blocks.push({
+        kind: 'details',
+        text: inner,
+        level: 0,
+        language: '',
+        headers: [],
+        rows: [],
+        items: [],
+        imageUrl: '',
+        imageAlt: '',
+        summary,
+        open: openAttr
+      });
       continue;
     }
 
@@ -326,6 +362,10 @@ export function findStableMarkdownPrefixEnd(source: string): number {
         if (!(trimmed.length > 4 && trimmed.endsWith('$$'))) {
           inMath = true;
         }
+      } else if (/^<details(?:\s|>)/i.test(trimmed) && !/<\/details\s*>/i.test(trimmed)) {
+        // Keep streaming inside unclosed <details> tail until </details> arrives
+        inFence = true;
+        fencePrefix = '</details>';
       }
     }
 
@@ -335,7 +375,78 @@ export function findStableMarkdownPrefixEnd(source: string): number {
   return lastConfirmedCut;
 }
 
-const INLINE_PATTERN = /(\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|`[^`\n]+`|\$[^$\n]+\$|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>()]+|\*[^*\n]+\*)/g;
+function isAutolinkBoundaryChar(cp: number): boolean {
+  if (cp <= 0x20 || cp === 0x7f) return true;
+  if (cp === 0x3c || cp === 0x3e || cp === 0x22 || cp === 0x27 || cp === 0x60) return true; // <>"'`
+  // CJK punctuation & fullwidth range
+  if (cp >= 0x3000 && cp <= 0x303f) return true;
+  // Hiragana, Katakana & Phonetic extensions
+  if (cp >= 0x3040 && cp <= 0x31ff) return true;
+  // CJK Unified Ideographs Extension A & Base & Compatibility
+  if (cp >= 0x3400 && cp <= 0x9fff) return true;
+  if (cp >= 0xf900 && cp <= 0xfaff) return true;
+  // Hangul Syllables / Jamo
+  if ((cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0x1100 && cp <= 0x11ff)) return true;
+  // Fullwidth ASCII & CJK presentation forms (e.g. （），。！？)
+  if (cp >= 0xff00 && cp <= 0xffef) return true;
+  // Typographic quotes/dashes (Chinese quotes “ ” ‘ ’, ellipsis …, em-dash —)
+  if (cp === 0x2018 || cp === 0x2019 || cp === 0x201c || cp === 0x201d || cp === 0x2014 || cp === 0x2026) {
+    return true;
+  }
+  return false;
+}
+
+/** Find end index of a bare http(s):// autolink stopping cleanly at CJK characters, fullwidth punctuation, or unbalanced brackets. */
+export function scanChatAutolinkEnd(text: string, startIndex: number): number {
+  let end = startIndex;
+  let openParen = 0;
+  let openBracket = 0;
+  while (end < text.length) {
+    const ch = text[end];
+    const cp = text.charCodeAt(end);
+    if (isAutolinkBoundaryChar(cp)) break;
+    if (ch === '(') {
+      openParen++;
+    } else if (ch === ')') {
+      if (openParen === 0) break;
+      openParen--;
+    } else if (ch === '[') {
+      openBracket++;
+    } else if (ch === ']') {
+      if (openBracket === 0) break;
+      openBracket--;
+    }
+    end++;
+  }
+  while (end > startIndex) {
+    const last = text[end - 1];
+    if (last === '.' || last === ',' || last === ';' || last === ':' || last === '!' || last === '?') {
+      end--;
+      continue;
+    }
+    break;
+  }
+  return end;
+}
+
+/** Decode percent-encoded URL segments into readable Unicode text while stripping control/bidi characters. */
+export function decodeReadableLinkUrl(rawUrl: string): string {
+  const input = (rawUrl || '').trim();
+  if (input.length === 0) return '';
+  let decoded = input;
+  try {
+    decoded = decodeURI(input);
+  } catch (_) {
+    try {
+      decoded = decodeURIComponent(input);
+    } catch (_) {
+      decoded = input;
+    }
+  }
+  return decoded.replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, '');
+}
+
+const INLINE_PATTERN = /(\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|`[^`\n]+`|\$[^$\n]+\$|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>()\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af\uff00-\uffef\u2018-\u201d\u2014\u2026]+|\*[^*\n]+\*)/g;
 
 export function parseMdInlines(source: string): MdInline[] {
   if (!source) return [];
@@ -361,7 +472,17 @@ export function parseMdInlines(source: string): MdInline[] {
       const mid = s.indexOf('](');
       runs.push({ kind: 'link', text: s.slice(1, mid), url: s.slice(mid + 2, -1) });
     } else if (/^https?:\/\//.test(s)) {
-      runs.push({ kind: 'link', text: s, url: s });
+      const cleanEnd = scanChatAutolinkEnd(s, 0);
+      const urlPart = s.slice(0, cleanEnd);
+      const restPart = s.slice(cleanEnd);
+      if (urlPart.length > 8) {
+        runs.push({ kind: 'link', text: urlPart, url: urlPart });
+      } else {
+        runs.push({ kind: 'text', text: urlPart, url: '' });
+      }
+      if (restPart.length > 0) {
+        runs.push({ kind: 'text', text: restPart, url: '' });
+      }
     } else {
       runs.push({ kind: 'text', text: s, url: '' });
     }

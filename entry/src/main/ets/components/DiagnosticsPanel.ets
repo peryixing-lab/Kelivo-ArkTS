@@ -1,7 +1,15 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ImmersiveMaterialStyle } from '../core/ImmersiveMaterialStyle';
-import { clearDirectoryFiles, computeStorageBreakdown, StorageBreakdown } from '../core/AttachmentStore';
-import { ContextLogEntry, RequestLogEntry, ToolSchemaOverride } from '../core/Models';
+import {
+  StoredMediaEntry,
+  cleanOrphanAttachments,
+  clearDirectoryFiles,
+  computeStorageBreakdown,
+  deleteStoredMediaFile,
+  scanStoredMediaItems,
+  StorageBreakdown
+} from '../core/AttachmentStore';
+import { ContextLogEntry, Conversation, RequestLogEntry, ToolSchemaOverride } from '../core/Models';
 
 export interface ToolSchemaCandidate {
   name: string;
@@ -15,6 +23,7 @@ export struct DiagnosticsPanel {
   @Prop contextLogs: ContextLogEntry[] = [];
   @Prop toolCandidates: ToolSchemaCandidate[] = [];
   @Prop toolOverrides: ToolSchemaOverride[] = [];
+  @Prop conversations: Conversation[] = [];
   @Prop filesDir: string = '';
   @Prop dbDir: string = '';
   @Prop embeddedInNav: boolean = false;
@@ -24,6 +33,8 @@ export struct DiagnosticsPanel {
   onClearRequestLogs: () => Promise<void> = async () => {};
   onClearContextLogs: () => Promise<void> = async () => {};
   onSaveToolOverrides: (overrides: ToolSchemaOverride[]) => Promise<void> = async () => {};
+  onLocateMessage: (convId: string, msgId: string) => void = () => {};
+  onRemoveMediaAttachment: (entry: StoredMediaEntry) => Promise<void> = async () => {};
   onClose: () => void = () => {};
 
   @StorageProp('immersiveLightEnabled') immersiveLightEnabled: boolean = true;
@@ -40,6 +51,7 @@ export struct DiagnosticsPanel {
     skillsBytes: 0,
     totalBytes: 0
   };
+  @State mediaEntries: StoredMediaEntry[] = [];
   @State statusTip: string = '';
 
   aboutToAppear(): void {
@@ -52,6 +64,15 @@ export struct DiagnosticsPanel {
       return;
     }
     this.storageInfo = await computeStorageBreakdown(this.filesDir, this.dbDir || this.filesDir);
+    this.mediaEntries = await scanStoredMediaItems(this.filesDir, this.conversations).catch(() => []);
+  }
+
+  private orphanCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.mediaEntries.length; i++) {
+      if (this.mediaEntries[i].isOrphan) n++;
+    }
+    return n;
   }
 
   private formatBytes(bytes: number): string {
@@ -371,6 +392,104 @@ export struct DiagnosticsPanel {
       this.storageRow('本地备份快照 (snapshots)', this.storageInfo.snapshotsBytes, 'snapshots')
       this.storageRow('沙箱工作区文件 (workspaces)', this.storageInfo.workspacesBytes, 'workspaces')
       this.storageRow('已安装 Skills (skills)', this.storageInfo.skillsBytes, 'skills')
+
+      Row({ space: 8 }) {
+        Text(`媒体与附件明细 (${this.mediaEntries.length} 个 · 未引用 ${this.orphanCount()} 个)`)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.ink'))
+          .layoutWeight(1)
+        if (this.orphanCount() > 0) {
+          Button('清理孤儿文件')
+            .type(ButtonType.Normal)
+            .height(28)
+            .fontSize(11)
+            .borderRadius(8)
+            .fontColor('#FFFFFF')
+            .backgroundColor('#D93838')
+            .onClick(async () => {
+              const removed = await cleanOrphanAttachments(this.mediaEntries);
+              await this.refreshStorage();
+              this.statusTip = `已清理 ${removed} 个未引用文件`;
+            })
+        }
+      }
+      .width('100%')
+      .padding({ top: 6 })
+
+      ForEach(this.mediaEntries.slice(0, 60), (item: StoredMediaEntry) => {
+        Row({ space: 10 }) {
+          if (item.mime.startsWith('image/')) {
+            Image('file://' + item.filePath)
+              .width(44)
+              .height(44)
+              .objectFit(ImageFit.Cover)
+              .borderRadius(8)
+          } else {
+            Column() {
+              SymbolGlyph($r('sys.symbol.doc_text'))
+                .fontSize(20)
+                .fontColor([$r('app.color.muted')])
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(8)
+            .backgroundColor($r('app.color.canvas'))
+            .justifyContent(FlexAlign.Center)
+          }
+
+          Column({ space: 2 }) {
+            Text(item.fileName)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.ink'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(
+              this.formatBytes(item.byteSize) + ' · ' +
+              (item.isOrphan ? '未引用孤儿文件' : `来自：${item.refConvTitle}`)
+            )
+              .fontSize(11)
+              .fontColor(item.isOrphan ? '#D97706' : $r('app.color.muted'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          if (!item.isOrphan && item.refConvId.length > 0) {
+            Button('定位来源')
+              .type(ButtonType.Normal)
+              .height(26)
+              .fontSize(10)
+              .borderRadius(6)
+              .fontColor($r('app.color.accent'))
+              .backgroundColor($r('app.color.tint'))
+              .onClick(() => {
+                this.onLocateMessage(item.refConvId, item.refMsgId);
+              })
+          }
+          Button('删')
+            .type(ButtonType.Normal)
+            .height(26)
+            .fontSize(10)
+            .borderRadius(6)
+            .fontColor($r('app.color.warning'))
+            .backgroundColor($r('app.color.canvas'))
+            .onClick(async () => {
+              if (!item.isOrphan) {
+                await this.onRemoveMediaAttachment(item);
+              }
+              await deleteStoredMediaFile(item.filePath);
+              await this.refreshStorage();
+              this.statusTip = `已删除 ${item.fileName}`;
+            })
+        }
+        .width('100%')
+        .padding(10)
+        .borderRadius(10)
+        .backgroundColor($r('app.color.surface'))
+      }, (item: StoredMediaEntry): string => item.filePath + '_' + item.byteSize)
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')

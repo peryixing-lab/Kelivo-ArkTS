@@ -7,6 +7,7 @@ import {
   deleteWorkspaceItem,
   importPickerFilesToWorkspace,
   listWorkspaceTree,
+  previewKindForWorkspacePath,
   readWorkspaceText,
   writeWorkspaceText
 } from '../core/WorkspaceTools';
@@ -23,6 +24,7 @@ export struct WorkspacePanel {
   onSaveWorkspaces: (list: LocalWorkspace[], activeWsId: string) => Promise<void> = async () => {};
   onSaveEnvVars: (vars: EnvVar[]) => Promise<void> = async () => {};
   onOpenHtmlPreview: (title: string, html: string) => void = () => {};
+  onOpenWorkspacePreview: (wsRoot: string, relPath: string) => void = () => {};
   onClose: () => void = () => {};
 
   @StorageProp('windowTopInsetVp') winTopInset: number = 0;
@@ -305,8 +307,8 @@ export struct WorkspacePanel {
                   .fontWeight(FontWeight.Medium)
                   .fontColor($r('app.color.accent'))
                   .layoutWeight(1)
-                if (this.editingRelPath.toLowerCase().endsWith('.html') || this.editingRelPath.toLowerCase().endsWith('.htm')) {
-                  Button('预览HTML')
+                if (previewKindForWorkspacePath(this.editingRelPath) !== '') {
+                  Button('预览与编辑')
                     .type(ButtonType.Normal)
                     .height(26)
                     .fontSize(11)
@@ -314,7 +316,12 @@ export struct WorkspacePanel {
                     .fontColor($r('app.color.ink'))
                     .backgroundColor($r('app.color.canvas'))
                     .onClick(() => {
-                      this.onOpenHtmlPreview(this.editingRelPath, this.editingText);
+                      const ws = this.currentWs();
+                      if (ws) {
+                        this.onOpenWorkspacePreview(ws.rootPath, this.editingRelPath);
+                      } else {
+                        this.onOpenHtmlPreview(this.editingRelPath, this.editingText);
+                      }
                     })
                 }
                 Button('保存')
@@ -379,6 +386,21 @@ export struct WorkspacePanel {
                   await this.openFile(item);
                 })
 
+                if (!item.isDir && previewKindForWorkspacePath(item.relPath) !== '') {
+                  Button('预览')
+                    .type(ButtonType.Normal)
+                    .height(26)
+                    .fontSize(11)
+                    .borderRadius(6)
+                    .fontColor($r('app.color.ink'))
+                    .backgroundColor($r('app.color.canvas'))
+                    .onClick(() => {
+                      const ws = this.currentWs();
+                      if (ws) {
+                        this.onOpenWorkspacePreview(ws.rootPath, item.relPath);
+                      }
+                    })
+                }
                 if (!item.isDir) {
                   Button('打开')
                     .type(ButtonType.Normal)
