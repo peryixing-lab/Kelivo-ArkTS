@@ -2,11 +2,42 @@
   <img src="./docs/banner.png" alt="Kelivo-ArkTS" width="100%" />
 </p>
 
-# Kelivo 鸿蒙原生版
+<h1 align="center">Kelivo-ArkTS</h1>
 
-Kelivo 是基于 HarmonyOS NEXT（ArkTS、ArkUI 与 Stage 模型）打造的原生多模型 AI 对话、Agent 工具与自动化工作台客户端。交互体验、协议能力与生态格式全面对齐上游 [Chevey339/kelivo](https://github.com/Chevey339/kelivo)，针对鸿蒙手机与平板形态（宽屏三栏分栏、系统安全沙箱、Asset Store、RelationalStore SQLite、ArkWeb 等）进行了原生重构与适配。
+<p align="center">
+  <strong>HarmonyOS NEXT（API 26）纯原生 ArkTS 多模型 AI 对话、MCP 与 Agent 自动化工作台</strong>
+</p>
 
-## 核心特性总览
+<p align="center">
+  <a href="https://github.com/peryixing-lab/Kelivo-ArkTS/tree/kelivo-ArkTS"><img src="https://img.shields.io/badge/Branch-kelivo--ArkTS-7C3AED?style=flat-square" alt="kelivo-ArkTS Branch" /></a>
+  <img src="https://img.shields.io/badge/HarmonyOS-NEXT%20API%2026%20%C2%B7%20ArkTS-111111?style=flat-square" alt="HarmonyOS NEXT API 26 ArkTS" />
+  <img src="https://img.shields.io/badge/Features-MCP%20%C2%B7%20Sandbox%20%C2%B7%2026%20Search-9333EA?style=flat-square" alt="MCP Sandbox 26 Search" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg?style=flat-square" alt="AGPL-3.0 License" /></a>
+</p>
+
+<p align="center">
+  <a href="#从源码构建与单元测试"><strong>源码构建</strong></a> ·
+  <a href="#这个应用能帮你搞定什么">核心功能</a> ·
+  <a href="#鸿蒙沙箱安全与权限说明">安全与权限</a> ·
+  <a href="#项目结构">项目结构</a> ·
+  <a href="#开源协议与致谢">开源协议</a>
+</p>
+
+---
+
+> 想在纯血鸿蒙手机或平板上获得媲美桌面端的多模型 AI 工作台体验——既要支持 OpenAI / Anthropic / Gemini / ChatGPT 订阅与多 Key 轮询，又要自带 MCP 工具链、本地沙箱文件读写、多标签内置浏览器与 960vp 平板三栏分栏，同时完全脱离跨平台套壳？
+
+在 HarmonyOS NEXT 上寻找全功能 AI 客户端时，通常会遇到这几个现实卡点：
+
+- 跨平台移植或 WebView 套壳应用在鸿蒙平板宽屏分栏、沉浸光感材质、系统安全沙箱与 Asset Store 密钥托管上难以做到原生级契合；
+- 大多数移动端对话软件只停留在纯聊天层面，缺少可审批的 MCP 多轮工具循环、隔离文件工作区、26 种联网搜索适配器与可交互 GenUI 渲染；
+- 从其他生态（Flutter Kelivo / Cherry Studio / Chatbox）迁移历史对话、助手设定与加密云备份时，往往缺乏完整的格式对齐与无损导入能力。
+
+**`Kelivo-ArkTS`** 基于 **HarmonyOS NEXT（API 26 · Stage 模型 · 纯粹 ArkTS / ArkUI）** 原生重构打造，交互体验、协议能力与生态格式全面对齐上游 [Chevey339/kelivo](https://github.com/Chevey339/kelivo)，深度融合系统安全沙箱、Asset Store、RelationalStore SQLite、ArkWeb 8 标签浏览器与鸿蒙沉浸光感窗口适配。
+
+---
+
+## 这个应用能帮你搞定什么？
 
 ### 1. 多协议模型服务与供应商配置
 - **全协议族支持**：OpenAI Chat Completions、OpenAI Responses API (`/responses`)、Anthropic Messages（含 Prompt Caching）、Google Gemini、Vertex AI（含生图模式 `generateImages`）。
@@ -37,18 +68,22 @@ Kelivo 是基于 HarmonyOS NEXT（ArkTS、ArkUI 与 Stage 模型）打造的原�
 - **全量同步、备份与第三方迁移**：WebDAV 与 S3（AWS SigV4）云备份、AES-256-GCM + PBKDF2-SHA256 加密、范围勾选备份、本地快照（恢复前自动安全快照），以及 Flutter Kelivo 全版本 / Cherry Studio / Chatbox 导入器。
 - **统计、诊断、定时任务与系统集成**：91 天 Token 热力图、14 天分布柱状图、模型/助手排行；HTTP 与上下文抓包日志、沙箱空间分析清理、工具 Schema 描述覆写；自动化定时任务与启动补运行；双语翻译面板；6 套双模调色盘、气泡质感、壁纸、字体缩放与 **6 国语言（简中/繁中/English/한국어/Русский/Türkçe）**；震动反馈、屏幕常亮、完成通知与系统分享文本接收入口。
 
+### 5. HarmonyOS 沉浸光感与全屏窗口适配
+- **全局光感材质方案 (`ohos.arkui.UIMaterial.state = "enable"`)**：主对话页通过 `WithTheme` + `Navigation` (`BarStyle.STACK` + `ScrollEffectType.GRADUAL_BLUR`) 实现标题栏与对话列表的纵向渐进模糊融合；顶部标题栏圆形按键使用 `ButtonType.Circle` + `ButtonStyleMode.TEXTUAL` + `ImmersiveMaterial` (`ULTRA_THIN` / `colorInvert`)，仅附着在 `Navigation` 标题栏、弹出菜单 (`bindMenu`)、`promptAction.showToast`、`bindSheet`（按设备能力切换系统材质或降级模糊）及 `Toggle`/`Slider` 控件等官方支持作用域，避免越界失效。
+- **全屏沉浸窗口与多形态避让 (`WindowController`)**：在 `EntryAbility` 窗口加载后启用 `setWindowLayoutFullScreen(true)`，统一计算系统栏、手势导航条、屏幕挖孔（横竖屏/双挖孔）及悬浮窗/自由多窗右上角标题避让矩形 (`getTitleButtonRect()`，`vp`)，并将 `windowTopInsetVp`、`windowBottomInsetVp`、`windowTitleRightAvoidVp`、`reduceMotionEnabled` 等发布至 `AppStorage`；同步响应系统深浅色切换与减弱动画无障碍设置，并在窗口销毁时还原系统栏属性与注销命名监听。
+- **能力探测与优雅降级**：在 `ImmersiveMaterialStyle` 中先判断 `typeof deviceInfo.apiAvailable === 'function' && deviceInfo.apiAvailable('26.0.0')` 及 `uiMaterial.isImmersiveMaterialSupported()`，同时通过 `hdsMaterial.getSystemMaterialTypes()`（API 23+）探测设备实时支持等级；设备不支持或用户在 **外观 -> 沉浸光感与空间视觉** 关闭开关时，自动退回到 `BlurStyle.COMPONENT_THICK` / `COMPONENT_ULTRA_THICK` 与标准半透明玻璃层，窗口安全区避让与极性随系统深浅色切换继续生效。
+
+---
+
 ## 鸿蒙沙箱安全与权限说明
 
 受 HarmonyOS NEXT 安全机制限制，应用不直接访问主机任意终端 Shell 或根目录文件系统：
 1. 代码与文件工作区严格限制于应用内部沙箱目录（`filesDir/workspaces/<id>/`），并通过路径规范化拦截越界访问。
 2. 涉及敏感硬件或隐私的权限（麦克风、日历读写、精确定位、通知）均仅在用户主动开启对应功能或模型调用对应工具触发运行时授权对话框时申请，并可在系统设置中随时撤回。
 
-### 5. HarmonyOS 沉浸光感与全屏窗口适配
-- **全局光感材质方案 (`ohos.arkui.UIMaterial.state = "enable"`)**：主对话页通过 `WithTheme` + `Navigation` (`BarStyle.STACK` + `ScrollEffectType.GRADUAL_BLUR`) 实现标题栏与对话列表的纵向渐进模糊融合；顶部标题栏圆形按键使用 `ButtonType.Circle` + `ButtonStyleMode.TEXTUAL` + `ImmersiveMaterial` (`ULTRA_THIN` / `colorInvert`)，仅附着在 `Navigation` 标题栏、弹出菜单 (`bindMenu`)、`promptAction.showToast`、`bindSheet`（按设备能力切换系统材质或降级模糊）及 `Toggle`/`Slider` 控件等官方支持作用域，避免越界失效。
-- **全屏沉浸窗口与多形态避让 (`WindowController`)**：在 `EntryAbility` 窗口加载后启用 `setWindowLayoutFullScreen(true)`，统一计算系统栏、手势导航条、屏幕挖孔（横竖屏/双挖孔）及悬浮窗/自由多窗右上角标题避让矩形 (`getTitleButtonRect()`，`vp`)，并将 `windowTopInsetVp`、`windowBottomInsetVp`、`windowTitleRightAvoidVp`、`reduceMotionEnabled` 等发布至 `AppStorage`；同步响应系统深浅色切换与减弱动画无障碍设置，并在窗口销毁时还原系统栏属性与注销命名监听。
-- **能力探测与优雅降级**：在 `ImmersiveMaterialStyle` 中先判断 `typeof deviceInfo.apiAvailable === 'function' && deviceInfo.apiAvailable('26.0.0')` 及 `uiMaterial.isImmersiveMaterialSupported()`，同时通过 `hdsMaterial.getSystemMaterialTypes()`（API 23+）探测设备实时支持等级；设备不支持或用户在 **外观 -> 沉浸光感与空间视觉** 关闭开关时，自动退回到 `BlurStyle.COMPONENT_THICK` / `COMPONENT_ULTRA_THICK` 与标准半透明玻璃层，窗口安全区避让与极性随系统深浅色切换继续生效。
+---
 
-## 构建与单元测试
+## 从源码构建与单元测试
 
 工程的目标 SDK 和最低兼容 SDK 均为 HarmonyOS `26.0.0`（API 26），支持 `phone` 与 `tablet`。
 
@@ -66,3 +101,23 @@ export PATH="$JAVA_HOME/bin:$studio/tools/node/bin:$PATH"
 # 运行本地 ArkTS 单元测试 (entry/src/test/LocalUnit.test.ets)
 "$studio/tools/hvigor/bin/hvigorw" --mode module -p product=default -p module=entry@default test --no-daemon
 ```
+
+---
+
+## 项目结构
+
+| 路径 | 说明 |
+| :--- | :--- |
+| [`AppScope/`](AppScope/) | 应用级配置、包标识与全局静态资源 |
+| [`entry/src/main/ets/entryability/`](entry/src/main/ets/entryability/) | Stage 模型入口 `EntryAbility` 与全屏沉浸窗口生命周期管理 |
+| [`entry/src/main/ets/pages/Index.ets`](entry/src/main/ets/pages/Index.ets) | 主对话工作台、平板三栏分栏与导航入口 |
+| [`entry/src/main/ets/components/`](entry/src/main/ets/components/) | ArkUI 富文本 Markdown、`kelivo-ui` GenUI 组件、审批卡片与多标签浏览器视图 |
+| [`entry/src/main/ets/core/`](entry/src/main/ets/core/) | 多协议模型客户端、MCP/沙箱/浏览器工具循环、SQLite 数据库、长期记忆、WebDAV/S3 加密备份与沉浸光感窗口控制器 |
+| [`entry/src/test/`](entry/src/test/) | 本地 ArkTS 单元测试（`LocalUnit.test.ets`） |
+
+---
+
+## 开源协议与致谢
+
+- 本项目遵循 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 协议开源。
+- 上游项目：[Chevey339/kelivo](https://github.com/Chevey339/kelivo) — 感谢上游社区奠定的协议体系、交互范式与生态格式。
