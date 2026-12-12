@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <strong>简体中文</strong> · <a href="./README.en.md">English</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/peryixing-lab/Kelivo-ArkTS/tree/kelivo-ArkTS"><img src="https://img.shields.io/badge/Branch-kelivo--ArkTS-7C3AED?style=flat-square" alt="kelivo-ArkTS Branch" /></a>
   <img src="https://img.shields.io/badge/HarmonyOS-NEXT%20API%2026%20%C2%B7%20ArkTS-111111?style=flat-square" alt="HarmonyOS NEXT API 26 ArkTS" />
   <img src="https://img.shields.io/badge/Features-MCP%20%C2%B7%20Sandbox%20%C2%B7%2026%20Search-9333EA?style=flat-square" alt="MCP Sandbox 26 Search" />
